@@ -28,6 +28,14 @@ const KIND_LABEL = {
   icu: 'ICU / HDU / critical care wards', emergency: 'Emergency wards', isolation: 'Isolation wards',
   day_care: 'Day care wards', maternity: 'Maternity wards', pediatric: 'Pediatric wards', other: 'Other wards',
 };
+// Example text for the "Name" box, so each section shows an example that belongs to it.
+const NAME_EXAMPLES = {
+  daily_extra: 'e.g. Nursing charge',
+  consultation: 'e.g. General consultation',
+  lab: 'e.g. CBC (complete blood count)',
+  procedure: 'e.g. Dressing',
+  other: 'e.g. Ambulance charge',
+};
 const GST_OPTIONS = [0, 5, 12, 18];
 const OWNER_ROLES = ['principal', 'doctor'];
 
@@ -507,7 +515,7 @@ export default function PriceList() {
                 <p style={{ fontSize: 12, color: '#E8A020', fontWeight: 600, margin: '0 0 12px' }}>Add to {current.label.toLowerCase()}</p>
                 <div style={{ marginBottom: 10 }}>
                   <label htmlFor="pl-new-name" style={S.label}>Name *</label>
-                  <input id="pl-new-name" name="pl-new-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="e.g. Nursing charge" style={S.input} />
+                  <input id="pl-new-name" name="pl-new-name" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder={NAME_EXAMPLES[tab] || 'Name of the item'} style={S.input} />
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: 10, marginBottom: 12 }}>
                   <div>

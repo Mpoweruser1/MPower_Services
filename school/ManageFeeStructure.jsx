@@ -1,4 +1,4 @@
-// school/ManageFeeStructure.jsx — UPDATED (fee categories, who the fee applies to, rate-based fees, edit / turn off)
+// school/ManageFeeStructure.jsx — UPDATED (fee categories, who the fee applies to, rate-based fees, edit / turn off; a duplicate fee is refused)
 // A fee is defined once here; "Generate dues" then creates the due for every matching student.
 // The amount can be fixed, or worked out per student: hostel fee by room type + sharing, transport fee by distance.
 // Concessions (set on the student's page) are applied automatically. A due that already has a payment is never changed.
@@ -8,7 +8,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
-import { findDuplicateFeeStructure } from '../shared/feeStructureLogic';
+import { findDuplicateFeeStructure, duplicateFeeMessage } from '../shared/feeStructureLogic';
 
 function currency(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
 
@@ -22,6 +22,9 @@ const FREQUENCY_LABEL = Object.fromEntries(FREQUENCIES);
 const APPLIES = [['all', 'All students'], ['hostel', 'Hostel students only'], ['day_scholar', 'Day scholars only'], ['transport', 'Students on transport']];
 const APPLIES_LABEL = Object.fromEntries(APPLIES);
 const PRICING = [['fixed', 'Fixed amount'], ['hostel_room', 'By hostel room type & sharing'], ['transport_distance', 'By distance from school']];
+
+// Shown when the database refuses a duplicate that the screen's own check did not catch (for example a fee made a moment ago on another device).
+const DUPLICATE_FALLBACK = 'A fee with this name already exists for this class (or for all classes) in this academic year. Use "Edit" on that fee, or give this one a different name.';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -98,8 +101,9 @@ export default function ManageFeeStructure() {
     if (!form.fee_type.trim()) { setMessage('Fee name is required.'); return; }
     if (form.pricing === 'fixed' && (!form.amount || Number(form.amount) <= 0)) { setMessage('Enter the amount.'); return; }
 
+    // The same fee twice would bill every matching student twice, so it is refused (the database refuses it too).
     const existing = findDuplicateFeeStructure(structures, form);
-    if (existing && !window.confirm(`"${form.fee_type}" already exists for ${existing.classes?.class_name || 'all classes'} in ${form.academic_year}. Create another one anyway?`)) return;
+    if (existing) { setMessage(duplicateFeeMessage(existing, form)); return; }
 
     setSaving(true);
     const { data: structure, error } = await supabase.from('fee_structure').insert({
@@ -114,7 +118,7 @@ export default function ManageFeeStructure() {
     if (error) {
       console.error('Creating fee failed:', error);
       setSaving(false);
-      setMessage(error.message || 'Failed to create the fee.');
+      setMessage(error.code === '23505' ? DUPLICATE_FALLBACK : (error.message || 'Failed to create the fee.'));
       return;
     }
     setForm(EMPTY_FORM());
@@ -142,10 +146,16 @@ export default function ManageFeeStructure() {
   async function saveEdit() {
     if (!editing.fee_type.trim()) { setMessage('Fee name is required.'); return; }
     if (editing.pricing === 'fixed' && (!editing.amount || Number(editing.amount) <= 0)) { setMessage('Enter the amount.'); return; }
+    // Renaming a fee to the name of another one would create the same clash as adding it twice.
+    const current = structures.find((x) => x.id === editing.id);
+    if (current) {
+      const clash = findDuplicateFeeStructure(structures, { fee_type: editing.fee_type, class_id: current.class_id, academic_year: current.academic_year }, editing.id);
+      if (clash) { setMessage(duplicateFeeMessage(clash, { fee_type: editing.fee_type, class_id: current.class_id, academic_year: current.academic_year })); return; }
+    }
     const patch = { fee_type: editing.fee_type.trim(), due_date: editing.due_date || null };
     if (editing.pricing === 'fixed') patch.amount = Number(editing.amount);
     const { error } = await supabase.from('fee_structure').update(patch).eq('id', editing.id);
-    if (error) { console.error('Editing fee failed:', error); setMessage(error.message || 'Could not save the change.'); return; }
+    if (error) { console.error('Editing fee failed:', error); setMessage(error.code === '23505' ? DUPLICATE_FALLBACK : (error.message || 'Could not save the change.')); return; }
     setEditing(null);
     setMessage('✅ Saved. Use "Update dues" on this fee to apply it to students who have not paid yet.');
     loadStructures();

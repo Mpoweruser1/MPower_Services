@@ -1,5 +1,6 @@
 // school/FeeCollection.jsx — FINAL
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import { sanitize, validators } from '../shared/useFormValidation';
@@ -34,6 +35,7 @@ export default function FeeCollection() {
   const [searching, setSearching]   = useState(false);
   const [student, setStudent]       = useState(null);
   const [dues, setDues]             = useState([]);
+  const [duesError, setDuesError]   = useState('');
   const [loading, setLoading]       = useState(false);
   const [selectedDueIds, setSelectedDueIds] = useState([]);
   const [customAmount, setCustomAmount]     = useState({});
@@ -100,11 +102,14 @@ export default function FeeCollection() {
     setSearchResults([]);
     setSearchQuery('');
     setLoading(true);
-    const { data: duesData } = await supabase
+    setDuesError('');
+    const { data: duesData, error: duesErr } = await supabase
       .from('fee_dues')
       .select('*, fee_payments(amount)')
       .eq('student_id', s.id)
       .order('due_date');
+    // A failed read must not look like "no fees": say so, instead of showing an empty list.
+    if (duesErr) { console.error('Loading fee dues failed:', duesErr); setDuesError(duesErr.message || 'Could not load this student\'s fees.'); }
     setDues(duesData || []);
     setLoading(false);
   }
@@ -369,7 +374,7 @@ export default function FeeCollection() {
                 <p style={{ margin: 0, fontSize: 15, fontWeight: 600, color: '#fff' }}>{student.full_name}</p>
                 <p style={{ margin: '3px 0 0', fontSize: 12, color: 'rgba(255,255,255,0.4)' }}>{student.sid}{student.parent_phone ? ` · ${student.parent_phone}` : ''}</p>
               </div>
-              <button onClick={() => { setStudent(null); setDues([]); setSelectedDueIds([]); setReceipt(null); }}
+              <button onClick={() => { setStudent(null); setDues([]); setDuesError(''); setSelectedDueIds([]); setReceipt(null); }}
                 style={{ padding: '6px 12px', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 6, background: 'transparent', cursor: 'pointer', fontSize: 12, color: 'rgba(255,255,255,0.5)', fontFamily: 'inherit' }}>
                 Change
               </button>
@@ -398,11 +403,25 @@ export default function FeeCollection() {
 
             {loading ? (
               <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.3)', textAlign: 'center' }}>Loading dues...</p>
+            ) : duesError ? (
+              <div style={{ background: 'rgba(224,90,90,0.08)', border: '1px solid rgba(224,90,90,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 14, fontSize: 13, color: '#E05A5A' }}>
+                ⚠️ Could not load this student's fees: {duesError}. Please try again.
+              </div>
             ) : dues.length === 0 ? (
               <div style={{ ...S.card, textAlign: 'center', padding: '32px 20px' }}>
-                <p style={{ fontSize: 32, marginBottom: 10 }}>✅</p>
-                <p style={{ fontSize: 14, color: '#6AAA90', fontWeight: 500 }}>No pending fees</p>
-                <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.35)', marginTop: 4 }}>All fees cleared for this student</p>
+                <p style={{ fontSize: 32, marginBottom: 10 }}>📋</p>
+                <p style={{ fontSize: 14, color: '#E8A020', fontWeight: 500 }}>No fees set up for this student yet</p>
+                {/* A student whose fees are all paid still shows those fees below, marked Cleared.
+                    An empty list means no fee was ever charged to this student, which is not the same as "all paid". */}
+                <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.35)', marginTop: 4, lineHeight: 1.6 }}>
+                  Nothing has been charged to this student, so there is nothing to collect.
+                  {isPrincipal ? ' Fees are created on the Fee Structure screen.' : ' Ask the principal to set up the fees.'}
+                </p>
+                {isPrincipal && (
+                  <Link to="/school/fee-structure" style={{ display: 'inline-block', marginTop: 10, fontSize: 12, color: '#5A9ADF' }}>
+                    Open Fee Structure →
+                  </Link>
+                )}
               </div>
             ) : (
               <>
