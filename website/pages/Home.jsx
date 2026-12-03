@@ -1,4 +1,4 @@
-// website/pages/Home.jsx — FINAL
+// website/pages/Home.jsx — UPDATED (Login opens a Citizen / Staff chooser)
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useLang, LangSwitch } from '../siteLang';
@@ -7,7 +7,7 @@ const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff' },
 };
 
-function Nav() {
+function Nav({ onLogin }) {
   const { pick } = useLang();
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
@@ -27,12 +27,69 @@ function Nav() {
           <Link to="/products" style={{ padding: '8px 16px', color: 'rgba(255,255,255,0.6)', textDecoration: 'none', fontSize: 14 }}>{pick('Products', 'ఉత్పత్తులు')}</Link>
           <Link to="/pricing" style={{ padding: '8px 16px', color: 'rgba(255,255,255,0.6)', textDecoration: 'none', fontSize: 14 }}>{pick('Pricing', 'ధరలు')}</Link>
           <Link to="/contact" style={{ padding: '8px 16px', color: 'rgba(255,255,255,0.6)', textDecoration: 'none', fontSize: 14 }}>{pick('Contact', 'సంప్రదించండి')}</Link>
-          <Link to="/portal/login" style={{ padding: '8px 16px', color: 'rgba(255,255,255,0.6)', textDecoration: 'none', fontSize: 14 }}>{pick('Login', 'లాగిన్')}</Link>
+          <button type="button" onClick={onLogin} style={{ padding: '8px 16px', color: 'rgba(255,255,255,0.6)', background: 'none', border: 'none', cursor: 'pointer', fontFamily: 'inherit', fontSize: 14 }}>{pick('Login', 'లాగిన్')}</button>
           <LangSwitch />
           <Link to="/registration" style={{ padding: '9px 20px', background: '#E8A020', color: '#111113', borderRadius: 20, textDecoration: 'none', fontSize: 14, fontWeight: 600 }}>{pick('Start free →', 'ఉచితంగా ప్రారంభించండి →')}</Link>
         </div>
       </div>
     </nav>
+  );
+}
+
+// Where the "Citizen" choice goes. CtsLanding remembers, per state, that this phone was used as a
+// citizen (key mpower_cts_role_<state>). If exactly one state is remembered the citizen goes straight to
+// that state's phone + code screen; otherwise to the state chooser. Nothing new is stored.
+function citizenEntryPath() {
+  const prefix = 'mpower_cts_role_';
+  try {
+    const slugs = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix) && localStorage.getItem(key) === 'citizen') slugs.push(key.slice(prefix.length));
+    }
+    if (slugs.length === 1) return `/grievance/${slugs[0]}/citizen`;
+  } catch { /* storage blocked: fall through to the state chooser */ }
+  return '/grievance';
+}
+
+// "Login" on the home page: a citizen (phone + code) and staff (email + password) sign in differently,
+// so the visitor says which one they are before anything is asked.
+function LoginChooser({ onClose }) {
+  const navigate = useNavigate();
+  const { pick } = useLang();
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const options = [
+    { icon: '🙏', title: pick('I am a citizen', 'నేను పౌరుడిని'), desc: pick('File or track a complaint with your phone number — no password needed.', 'మీ ఫోన్ నంబర్‌తో ఫిర్యాదు చేయండి లేదా స్థితి చూడండి — పాస్‌వర్డ్ అవసరం లేదు.'), to: () => citizenEntryPath(), color: '#E8A020' },
+    { icon: '🏢', title: pick('Staff / Office login', 'సిబ్బంది / కార్యాలయ లాగిన్'), desc: pick('School, Hospital and MLA / MP office staff — email and password.', 'పాఠశాల, ఆసుపత్రి, MLA / MP కార్యాలయ సిబ్బంది — ఇమెయిల్, పాస్‌వర్డ్.'), to: () => '/portal/login', color: '#5A9ADF' },
+  ];
+
+  return (
+    <div onClick={onClose} style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+      <div role="dialog" aria-modal="true" aria-label={pick('Login', 'లాగిన్')} onClick={(e) => e.stopPropagation()}
+        style={{ width: '100%', maxWidth: 420, background: '#161618', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 16, padding: 22 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600, color: '#fff' }}>{pick('How do you want to log in?', 'ఎలా లాగిన్ అవ్వాలనుకుంటున్నారు?')}</h3>
+          <button type="button" onClick={onClose} aria-label={pick('Close', 'మూసివేయి')} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.5)', fontSize: 18, cursor: 'pointer', fontFamily: 'inherit' }}>✕</button>
+        </div>
+        <div style={{ display: 'grid', gap: 10 }}>
+          {options.map((o, i) => (
+            <button key={i} type="button" autoFocus={i === 0} onClick={() => { onClose(); navigate(o.to()); }}
+              style={{ textAlign: 'left', display: 'flex', gap: 12, alignItems: 'flex-start', padding: '14px 16px', background: '#1C1C1E', border: `1px solid ${o.color}55`, borderRadius: 12, cursor: 'pointer', fontFamily: 'inherit' }}>
+              <span style={{ fontSize: 26, lineHeight: 1 }}>{o.icon}</span>
+              <span>
+                <span style={{ display: 'block', fontSize: 15, fontWeight: 600, color: o.color }}>{o.title}</span>
+                <span style={{ display: 'block', fontSize: 12.5, color: 'rgba(255,255,255,0.55)', marginTop: 3, lineHeight: 1.5 }}>{o.desc}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -55,6 +112,7 @@ const FEATURES = [
 export default function Home() {
   const navigate = useNavigate();
   const { pick } = useLang();
+  const [loginOpen, setLoginOpen] = useState(false);
   return (
     <div style={S.page}>
       <style>{`
@@ -63,7 +121,8 @@ export default function Home() {
         html { scroll-behavior: smooth; }
       `}</style>
 
-      <Nav />
+      <Nav onLogin={() => setLoginOpen(true)} />
+      {loginOpen && <LoginChooser onClose={() => setLoginOpen(false)} />}
 
       {/* Hero + Products — merged into one section. Previously the
           "One platform for..." headline dominated a full-viewport
@@ -153,7 +212,7 @@ export default function Home() {
             {pick('Start your free trial →', 'ఉచిత ట్రయల్ ప్రారంభించండి →')}
           </Link>
           <p style={{ marginTop: 16, fontSize: 13, color: 'rgba(255,255,255,0.6)' }}>
-            {pick('Already have an account?', 'ఖాతా ఉందా?')} <Link to="/portal/login" style={{ color: '#E8A020', textDecoration: 'none' }}>{pick('Log in →', 'లాగిన్ →')}</Link>
+            {pick('Already have an account?', 'ఖాతా ఉందా?')} <button type="button" onClick={() => setLoginOpen(true)} style={{ background: 'none', border: 'none', padding: 0, color: '#E8A020', cursor: 'pointer', fontFamily: 'inherit', fontSize: 'inherit' }}>{pick('Log in →', 'లాగిన్ →')}</button>
           </p>
         </div>
       </section>

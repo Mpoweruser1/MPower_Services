@@ -130,7 +130,7 @@ export default function Contact() {
           <h1 style={{ fontSize: 34, fontWeight: 700, color: '#fff', margin: '0 0 10px', letterSpacing: -1 }}>Contact us</h1>
           <p style={{ fontSize: 15, color: 'rgba(255,255,255,0.45)', margin: 0, lineHeight: 1.6 }}>
             Questions, demo requests, support — we respond within 24–48 hours.<br />
-            WhatsApp: <strong style={{ color: '#E8A020' }}>+91 99999 00000</strong>
+            WhatsApp: <strong style={{ color: '#E8A020' }}>+91 82973 58567</strong>
           </p>
         </div>
 

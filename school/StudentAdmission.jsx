@@ -1,5 +1,6 @@
-// school/StudentAdmission.jsx — FINAL
+// school/StudentAdmission.jsx — UPDATED (after admission: tick the fees to charge, from the Fee Structure)
 // Full validation + auto-save + unsaved changes guard
+// Needs fee_admission_plan.sql (student_fee_plan, bill_student_fees). Without it the screen works as before and shows a note.
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
@@ -64,6 +65,15 @@ const EMPTY_FORM = {
   student_type: 'day_scholar',
 };
 
+function currency(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
+
+// Same rule as the Fee Structure screen: the Indian academic year starts in April.
+function currentAcademicYear() {
+  const d = new Date();
+  const start = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
+  return `${start}-${String(start + 1).slice(2)}`;
+}
+
 export default function StudentAdmission() {
   const { tenant } = useTenant();
   const [form, setForm]         = useState(EMPTY_FORM);
@@ -71,6 +81,15 @@ export default function StudentAdmission() {
   const [saving, setSaving]     = useState(false);
   const [admitted, setAdmitted] = useState(null);
   const [error, setError]       = useState('');
+  // Fees for the student just admitted (from the Fee Structure). feePlan: null = not loaded, [] = none set up.
+  const [feePlan, setFeePlan]         = useState(null);
+  const [feePlanFailed, setFeePlanFailed] = useState(false);
+  const [feePicks, setFeePicks]       = useState({});
+  const [feeBusy, setFeeBusy]         = useState(false);
+  const [feeError, setFeeError]       = useState('');
+  const [feeResult, setFeeResult]     = useState(null);
+  const [feeSkipped, setFeeSkipped]   = useState(false);
+  const feeYear = currentAcademicYear();
 
   // ── Validation ──────────────────────────────────────────────
   const {
@@ -191,16 +210,52 @@ export default function StudentAdmission() {
       });
     }
 
+    // The student is saved. Now look up the fees that apply to them. A problem here never undoes the
+    // admission: the screen just shows a note and the fees can still be created from the Fee Structure screen.
+    await loadFeePlan(newStudent.id);
+
     clearDraft();
     resetValidation();
     setSaving(false);
     setAdmitted(newStudent);
   }
 
+  async function loadFeePlan(studentId) {
+    setFeePlan(null); setFeePlanFailed(false); setFeePicks({}); setFeeError(''); setFeeResult(null); setFeeSkipped(false);
+    const { data, error: planErr } = await supabase.rpc('student_fee_plan', { p_student: studentId, p_year: feeYear });
+    if (planErr) {
+      console.error('Loading the fees for the new student failed:', planErr);
+      setFeePlanFailed(true);
+      return;
+    }
+    const plan = Array.isArray(data) ? data : [];
+    setFeePlan(plan);
+    // Every fee that has an amount and is not already charged starts ticked.
+    const picks = {};
+    plan.forEach((f) => { if (f.amount !== null && f.amount !== undefined && !f.already_billed) picks[f.structure_id] = true; });
+    setFeePicks(picks);
+  }
+
+  async function createTickedFees() {
+    const ids = Object.keys(feePicks).filter((k) => feePicks[k]);
+    if (ids.length === 0) { setFeeError('Tick at least one fee, or choose "Skip for now".'); return; }
+    setFeeBusy(true);
+    setFeeError('');
+    const { data, error: billErr } = await supabase.rpc('bill_student_fees', { p_student: admitted.id, p_year: feeYear, p_structures: ids });
+    setFeeBusy(false);
+    if (billErr) {
+      console.error('Creating the fees for the new student failed:', billErr);
+      setFeeError(billErr.message || 'Could not create the fees. Please try again.');
+      return;
+    }
+    setFeeResult(data);
+  }
+
   function admitAnother() {
     setForm(EMPTY_FORM);
     setAdmitted(null);
     setError('');
+    setFeePlan(null); setFeePlanFailed(false); setFeePicks({}); setFeeError(''); setFeeResult(null); setFeeSkipped(false);
     resetValidation();
     resetBaseline();
   }
@@ -231,6 +286,78 @@ export default function StudentAdmission() {
               {admitted.admission_no ? ` · Adm: ${admitted.admission_no}` : ''}
             </p>
           </div>
+
+          {/* Fees for this student, from the Fee Structure — tick what to charge now */}
+          {feePlanFailed && (
+            <div style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, fontSize: 12, color: '#E8A020' }}>
+              The fees for this student could not be loaded just now. The student is saved. Create the fees from the Fee Structure screen ("Update dues").
+            </div>
+          )}
+          {feePlan && feePlan.length === 0 && (
+            <div style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, fontSize: 12, color: '#E8A020' }}>
+              No fees are set up for this class in {feeYear} yet. Add them on the Fee Structure screen — they will then appear for new admissions.
+            </div>
+          )}
+          {feePlan && feePlan.length > 0 && !feeResult && !feeSkipped && (
+            <div style={{ ...S.card, border: '1px solid rgba(232,160,32,0.3)' }}>
+              <p style={{ fontSize: 12, color: '#E8A020', fontWeight: 600, margin: '0 0 4px' }}>Fees for {admitted.full_name} · {feeYear}</p>
+              <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', margin: '0 0 12px' }}>
+                Untick anything the school is waiving or will charge later, then confirm.
+              </p>
+              {feePlan.map((f) => {
+                const hasAmount = f.amount !== null && f.amount !== undefined;
+                const disabled = !hasAmount || f.already_billed;
+                return (
+                  <label key={f.structure_id} htmlFor={`adm-fee-${f.structure_id}`}
+                    style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.05)', opacity: disabled ? 0.6 : 1, cursor: disabled ? 'default' : 'pointer' }}>
+                    <input type="checkbox" id={`adm-fee-${f.structure_id}`} name={`adm-fee-${f.structure_id}`} disabled={disabled} checked={!!feePicks[f.structure_id]}
+                      onChange={(e) => setFeePicks((p) => ({ ...p, [f.structure_id]: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#E8A020', width: 16, height: 16, flexShrink: 0 }} />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: 'block', fontSize: 13, color: '#fff' }}>{f.fee_type}</span>
+                      <span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.4)', marginTop: 2 }}>
+                        {String(f.frequency || 'one_time').replace('_', ' ')}{f.due_date ? ` · due ${f.due_date}` : ''}
+                        {f.already_billed ? ' · already charged' : ''}
+                      </span>
+                      {!hasAmount && <span style={{ display: 'block', fontSize: 11, color: '#E8A020', marginTop: 2 }}>{f.reason || 'Amount cannot be worked out yet'} — charge it later from the Fee Structure screen.</span>}
+                    </span>
+                    <span style={{ fontSize: 13, color: '#E8A020', fontWeight: 600, flexShrink: 0 }}>{hasAmount ? currency(f.amount) : '—'}</span>
+                  </label>
+                );
+              })}
+              {feeError && (
+                <div style={{ background: 'rgba(224,90,90,0.08)', border: '1px solid rgba(224,90,90,0.2)', borderRadius: 8, padding: '8px 12px', marginTop: 12, fontSize: 12, color: '#E05A5A' }}>⚠️ {feeError}</div>
+              )}
+              {(() => {
+                const ticked = feePlan.filter((f) => feePicks[f.structure_id] && f.amount !== null && f.amount !== undefined);
+                const total = ticked.reduce((sum, f) => sum + Number(f.amount), 0);
+                return (
+                  <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+                    <button type="button" onClick={() => { setFeeSkipped(true); setFeeError(''); }} disabled={feeBusy}
+                      style={{ flex: 1, padding: 11, border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, background: 'transparent', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                      Skip for now
+                    </button>
+                    <button type="button" onClick={createTickedFees} disabled={feeBusy || ticked.length === 0}
+                      style={{ flex: 2, padding: 11, border: 'none', borderRadius: 8, background: (feeBusy || ticked.length === 0) ? 'rgba(255,255,255,0.08)' : '#E8A020', color: (feeBusy || ticked.length === 0) ? 'rgba(255,255,255,0.3)' : '#111113', fontWeight: 700, cursor: (feeBusy || ticked.length === 0) ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                      {feeBusy ? 'Creating...' : `Create ${ticked.length} fee${ticked.length === 1 ? '' : 's'} · ${currency(total)}`}
+                    </button>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+          {feeResult && (
+            <div style={{ background: 'rgba(106,170,144,0.08)', border: '1px solid rgba(106,170,144,0.25)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, fontSize: 13, color: '#6AAA90' }}>
+              ✅ {feeResult.billed} fee{feeResult.billed === 1 ? '' : 's'} created — {currency(feeResult.total)} to collect.
+              {feeResult.already > 0 ? ` ${feeResult.already} already charged.` : ''}
+              {feeResult.skipped?.length > 0 ? ` ${feeResult.skipped.length} could not be worked out yet (${feeResult.skipped.map((x) => x.fee_type).join(', ')}).` : ''}
+            </div>
+          )}
+          {feeSkipped && !feeResult && (
+            <div style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 16, fontSize: 12, color: '#E8A020' }}>
+              No fees were created for this student. Create them later from the Fee Structure screen ("Update dues").
+            </div>
+          )}
 
           <NextActions
             title="Student admitted — what next?"
