@@ -9,6 +9,7 @@ import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import { findDuplicateFeeStructure, duplicateFeeMessage } from '../shared/feeStructureLogic';
+import { tenantAcademicYear, academicYearStartingIn } from '../shared/schoolDates';
 
 function currency(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
 
@@ -34,15 +35,11 @@ const S = {
   label: { fontSize: 11, color: 'rgba(255,255,255,0.35)', marginBottom: 5, display: 'block' },
 };
 
-function currentAcademicYear() {
-  const d = new Date();
-  // Indian academic year starts in April: Oct 2026 is 2026-27, Feb 2027 is still 2026-27.
-  const start = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
-  return `${start}-${String(start + 1).slice(2)}`;
-}
-const EMPTY_FORM = () => ({
+// The school year comes from the school's own start date (Business Details, default 1 June), the same rule
+// the admission screen uses. The year can be changed on the form, e.g. to prepare next year's fees early.
+const EMPTY_FORM = (academicYear) => ({
   fee_type: '', category: 'tuition', frequency: 'one_time', applies_to: 'all', pricing: 'fixed',
-  amount: '', due_date: '', class_id: '', academic_year: currentAcademicYear(),
+  amount: '', due_date: '', class_id: '', academic_year: academicYear,
 });
 
 export default function ManageFeeStructure() {
@@ -53,7 +50,10 @@ export default function ManageFeeStructure() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
-  const [form, setForm] = useState(EMPTY_FORM());
+  const thisYear = tenantAcademicYear(tenant);
+  const yearChoices = [thisYear.startYear - 1, thisYear.startYear, thisYear.startYear + 1]
+    .map((y) => academicYearStartingIn(y, tenant?.academicYearStartMonth || 6, tenant?.academicYearStartDay || 1).label);
+  const [form, setForm] = useState(EMPTY_FORM(thisYear.label));
   const [preview, setPreview] = useState(null); // { id, name, result }
   const [editing, setEditing] = useState(null); // { id, fee_type, amount, due_date, pricing }
   const [showGaps, setShowGaps] = useState(false);
@@ -121,7 +121,7 @@ export default function ManageFeeStructure() {
       setMessage(error.code === '23505' ? DUPLICATE_FALLBACK : (error.message || 'Failed to create the fee.'));
       return;
     }
-    setForm(EMPTY_FORM());
+    setForm(EMPTY_FORM(form.academic_year));
     await loadStructures();
     await runPreview(structure.id, structure.fee_type);
     setSaving(false);
@@ -270,6 +270,13 @@ export default function ManageFeeStructure() {
                 {APPLIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
             </div>
+          </div>
+
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="fee-struct-year" style={S.label}>Academic year</label>
+            <select id="fee-struct-year" name="fee-struct-year" value={form.academic_year} onChange={(e) => setForm((f) => ({ ...f, academic_year: e.target.value }))} style={{ ...S.input, cursor: 'pointer' }}>
+              {yearChoices.map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
           </div>
 
           <button onClick={createFee} disabled={saving}

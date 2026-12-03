@@ -1,6 +1,7 @@
-// school/StudentAdmission.jsx — UPDATED (after admission: tick the fees to charge, from the Fee Structure)
+// school/StudentAdmission.jsx — UPDATED (fees shown ON the form; admission number per school; school-year + IST dates)
 // Full validation + auto-save + unsaved changes guard
-// Needs fee_admission_plan.sql (student_fee_plan, bill_student_fees). Without it the screen works as before and shows a note.
+// Needs fee_admission_plan.sql + fee_admission_preview.sql (student_fee_preview / student_fee_plan / bill_student_fees).
+// Without them the screen still admits students and shows a note that the fees could not be loaded.
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
@@ -13,6 +14,7 @@ import NextActions from '../shared/NextActions';
 import WelfareSchemesPanel from '../shared/WelfareSchemesPanel';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday, istDateOf, tenantAcademicYear, academicYearStartingIn } from '../shared/schoolDates';
 
 // ─────────────────────────────────────────────────────────────
 // Validation rules
@@ -27,6 +29,16 @@ import BugReporter from '../shared/BugReporter';
 // actually displays, and matching the standard AP/TS TC format,
 // which requires Father's Name specifically. Mother's name stays
 // optional, same as before.
+// Dates are compared as Indian dates (the browser's UTC date is yesterday between 00:00 and 05:30 IST).
+const notAfterToday = (v) => (v && v > istToday() ? 'Date cannot be in the future' : null);
+// Distance from school: whole km or one decimal (e.g. 4.5). Optional.
+const distanceKm = (v) => {
+  if (v === '' || v === null || v === undefined) return null;
+  if (!/^\d{1,3}(\.\d)?$/.test(String(v).trim())) return 'Enter the distance in km, for example 4.5';
+  if (Number(v) > 200) return 'Distance seems too large — please check';
+  return null;
+};
+
 const RULES = {
   full_name:    [validators.required, validators.nameField, validators.minLength(2)],
   dob:          [validators.required, validators.pastDate, validators.maxAge(25)],
@@ -35,6 +47,9 @@ const RULES = {
   parent_phone: [validators.required, validators.phone],
   admission_no: [validators.required, validators.admissionNo],
   class_id:     [validators.required],
+  admission_date: [validators.required, notAfterToday],
+  state:        [validators.required],
+  distance_from_school_km: [distanceKm],
 };
 
 const GENDERS    = ['Male', 'Female', 'Other'];
@@ -47,9 +62,11 @@ const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Unknown
 // failing since this was never actually collected anywhere.
 const RELIGIONS = ['Hindu', 'Muslim', 'Christian', 'Sikh', 'Buddhist', 'Jain', 'Other'];
 
-const EMPTY_FORM = {
+// A function, not a constant: the admission date must be today's Indian date at the moment the form opens
+// (a constant would keep the date from when the page was first loaded).
+const emptyForm = () => ({
   full_name: '', full_name_telugu: '', dob: '', gender: '',
-  admission_no: '', admission_date: new Date().toISOString().slice(0, 10),
+  admission_no: '', admission_date: istToday(),
   class_id: '', section: '', medium: 'Telugu Medium',
   caste_category: '', blood_group: '', religion: '', annual_income: '',
   father_name: '', mother_name: '', parent_phone: '',
@@ -63,20 +80,26 @@ const EMPTY_FORM = {
   village_name: '', mandal_name: '', district_name: '', state: 'Andhra Pradesh',
   apaar_id: '',
   student_type: 'day_scholar',
-};
+  distance_from_school_km: '',
+});
 
 function currency(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
 
-// Same rule as the Fee Structure screen: the Indian academic year starts in April.
-function currentAcademicYear() {
-  const d = new Date();
-  const start = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
-  return `${start}-${String(start + 1).slice(2)}`;
+// Next admission number in the school's own pattern: keep the prefix and the zero padding, add 1 to the trailing digits.
+// 0050 -> 0051, 040 -> 041, 2026-123 -> 2026-124, A/12 -> A/13. No trailing digits (or nothing yet) -> no suggestion.
+function nextAdmissionNo(last) {
+  const m = /^(.*?)(\d{1,15})$/.exec(String(last || '').trim());
+  if (!m) return '';
+  const next = String(BigInt(m[2]) + BigInt(1)).padStart(m[2].length, '0');
+  return `${m[1]}${next}`;
 }
+
+// Escapes % _ \ so a name is matched exactly (case-insensitively), not as a pattern.
+const exactPattern = (v) => String(v).trim().replace(/[\\%_]/g, '\\$&');
 
 export default function StudentAdmission() {
   const { tenant } = useTenant();
-  const [form, setForm]         = useState(EMPTY_FORM);
+  const [form, setForm]         = useState(emptyForm);
   const [classes, setClasses]   = useState([]);
   const [saving, setSaving]     = useState(false);
   const [admitted, setAdmitted] = useState(null);
@@ -89,7 +112,22 @@ export default function StudentAdmission() {
   const [feeError, setFeeError]       = useState('');
   const [feeResult, setFeeResult]     = useState(null);
   const [feeSkipped, setFeeSkipped]   = useState(false);
-  const feeYear = currentAcademicYear();
+  // School year: from the admission date and the school's own start date (Business Details, default 1 June).
+  // The dropdown on the fee panel can override it, e.g. for an admission taken in March for the coming year.
+  const [yearChoice, setYearChoice]   = useState('');
+  const yearForDate = tenantAcademicYear(tenant, form.admission_date);
+  const feeYear = yearChoice || yearForDate.label;
+  const yearChoices = [yearForDate.startYear - 1, yearForDate.startYear, yearForDate.startYear + 1]
+    .map((y) => academicYearStartingIn(y, tenant?.academicYearStartMonth || 6, tenant?.academicYearStartDay || 1).label);
+  // Fees of the chosen class, shown on the form before the student is saved. null = not loaded, [] = none set up.
+  const [feePreview, setFeePreview]         = useState(null);
+  const [feePreviewBusy, setFeePreviewBusy] = useState(false);
+  const [feePreviewFailed, setFeePreviewFailed] = useState(false);
+  const [feeUnticked, setFeeUnticked]       = useState({});
+  const [suggestedNo, setSuggestedNo]       = useState('');
+  const [admNoTaken, setAdmNoTaken]         = useState(null);   // { name } when the typed number is already used in this school
+  const [dupWarn, setDupWarn]               = useState(null);   // a student that looks like the same child
+  const distanceForPrice = /^\d{1,3}(\.\d)?$/.test(String(form.distance_from_school_km || '').trim()) ? Number(form.distance_from_school_km) : null;
 
   // ── Validation ──────────────────────────────────────────────
   const {
@@ -101,8 +139,34 @@ export default function StudentAdmission() {
     useAutoSave(`student_admission_${tenant?.userRowId}`, form);
 
   useEffect(() => {
-    if (tenant?.appId) loadClasses();
+    if (tenant?.appId) { loadClasses(); loadSuggestedNumber(); }
   }, [tenant?.appId]);
+
+  // A new class, student type or year starts the ticks afresh.
+  useEffect(() => { setFeeUnticked({}); }, [form.class_id, form.student_type, feeYear]);
+
+  // Fees of the chosen class / student type / year, from the Fee Structure (read only, nothing is created here).
+  useEffect(() => {
+    setFeePreview(null);
+    setFeePreviewFailed(false);
+    if (!tenant?.appId || !form.class_id) { setFeePreviewBusy(false); return undefined; }
+    let cancelled = false;
+    setFeePreviewBusy(true);
+    const timer = setTimeout(async () => {
+      const { data, error: prevErr } = await supabase.rpc('student_fee_preview', {
+        p_class: form.class_id, p_type: form.student_type || 'day_scholar', p_year: feeYear, p_km: distanceForPrice,
+      });
+      if (cancelled) return;
+      setFeePreviewBusy(false);
+      if (prevErr) {
+        console.error('Loading the fees for this class failed:', prevErr);
+        setFeePreviewFailed(true);
+        return;
+      }
+      setFeePreview(Array.isArray(data) ? data : []);
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [tenant?.appId, form.class_id, form.student_type, feeYear, distanceForPrice]);
 
   async function loadClasses() {
     const { data } = await supabase
@@ -113,9 +177,62 @@ export default function StudentAdmission() {
     setClasses(data || []);
   }
 
+  async function loadSuggestedNumber() {
+    const { data } = await supabase
+      .from('students')
+      .select('admission_no')
+      .eq('app_id', tenant.appId)
+      .not('admission_no', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    setSuggestedNo(nextAdmissionNo(data?.[0]?.admission_no));
+  }
+
+  // Is this admission number already used in THIS school? (Another school may use the same number.)
+  async function findAdmissionNo(no) {
+    const value = String(no || '').trim();
+    if (!value) return null;
+    const { data, error: qErr } = await supabase
+      .from('students')
+      .select('full_name')
+      .eq('app_id', tenant.appId)
+      .ilike('admission_no', exactPattern(value))
+      .limit(1);
+    if (qErr || !data || data.length === 0) return null;
+    return { name: data[0].full_name };
+  }
+
+  async function checkAdmissionNo(no) {
+    if (validators.admissionNo(no)) { setAdmNoTaken(null); return; }
+    setAdmNoTaken(await findAdmissionNo(no));
+  }
+
+  // Looks like the same child already admitted: same name, date of birth and father's name.
+  async function findSameChild() {
+    const { data } = await supabase
+      .from('students')
+      .select('full_name, sid, classes(class_name)')
+      .eq('app_id', tenant.appId)
+      .eq('dob', form.dob)
+      .ilike('full_name', exactPattern(form.full_name))
+      .ilike('father_name', exactPattern(form.father_name))
+      .limit(1);
+    return data && data.length ? data[0] : null;
+  }
+
   function update(field, value) {
     setForm((f) => ({ ...f, [field]: value }));
     onValidate(field, value);
+    if (field === 'admission_date') setYearChoice('');
+    if (field === 'admission_no') setAdmNoTaken(null);
+    if (field === 'full_name' || field === 'dob' || field === 'father_name') setDupWarn(null);
+  }
+
+  // A restored draft: fill any field added since it was saved, and refresh an admission date that was only the default that day.
+  function freshDraft(d) {
+    const merged = { ...emptyForm(), ...(d || {}) };
+    if (merged.admission_date && lastSaved && merged.admission_date === istDateOf(lastSaved)) merged.admission_date = istToday();
+    return merged;
   }
 
   function generateSid() {
@@ -124,7 +241,7 @@ export default function StudentAdmission() {
     return `STU${year}${random}`;
   }
 
-  async function save() {
+  async function save(opts = {}) {
     setError('');
 
     // Validate all fields
@@ -140,56 +257,91 @@ export default function StudentAdmission() {
 
     setSaving(true);
 
-    const sid = generateSid();
+    // The admission number must be new in this school (the database enforces it too; this gives the person the reason).
+    const taken = await findAdmissionNo(form.admission_no);
+    if (taken) {
+      setAdmNoTaken(taken);
+      setError(`Admission number ${form.admission_no.trim()} is already used in this school${taken.name ? ` (${taken.name})` : ''}. Please use a different number.`);
+      setSaving(false);
+      return;
+    }
 
-    const { data: newStudent, error: insertErr } = await supabase
-      .from('students')
-      .insert({
-        app_id:         tenant.appId,
-        branch_id:      tenant.branchId || null,
-        sid,
-        full_name:      form.full_name.trim(),
-        full_name_telugu: form.full_name_telugu.trim() || null,
-        dob:            form.dob,
-        gender:         form.gender,
-        admission_no:   form.admission_no.trim(),
-        admission_date: form.admission_date,
-        class_id:       form.class_id || null,
-        section:        form.section.trim() || null,
-        medium:         form.medium,
-        caste_category: form.caste_category || null,
-        blood_group:    form.blood_group || null,
-        religion:       form.religion || null,
-        annual_income:  form.annual_income ? Number(form.annual_income) : null,
-        father_name:    form.father_name.trim(),
-        mother_name:    form.mother_name.trim() || null,
-        parent_phone:   form.parent_phone.trim(),
-        // THE BUG: the old 'address' field was collected into form
-        // state, validated, and shown in the UI — but never appeared
-        // anywhere in this insert. Every family's address, for every
-        // student ever admitted through this form, was silently
-        // discarded. These four replace it and are actually saved.
-        village_name:   form.village_name.trim() || null,
-        mandal_name:    form.mandal_name.trim() || null,
-        district_name:  form.district_name.trim() || null,
-        state:          form.state.trim() || null,
-        student_type:   form.student_type,
-        apaar_id:       form.apaar_id.trim() || null,
-        status:         'active',
-      })
-      .select()
-      .single();
+    // Same child already admitted? A warning, not a block — twins and look-alike names exist. One more click to go on.
+    if (!opts.skipDup) {
+      const same = await findSameChild();
+      if (same) {
+        setDupWarn(same);
+        setSaving(false);
+        setTimeout(() => {
+          const el = document.querySelector('[data-dup-warning="true"]');
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 100);
+        return;
+      }
+    }
+    setDupWarn(null);
+
+    // The student ID is random; on the rare clash with an existing one, try again with a new one instead of
+    // asking the person to do something about a number they never typed.
+    let newStudent = null;
+    let sid = '';
+    let insertErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      sid = generateSid();
+      const res = await supabase
+        .from('students')
+        .insert({
+          app_id:         tenant.appId,
+          branch_id:      tenant.branchId || null,
+          sid,
+          full_name:      form.full_name.trim(),
+          full_name_telugu: form.full_name_telugu.trim() || null,
+          dob:            form.dob,
+          gender:         form.gender,
+          admission_no:   form.admission_no.trim(),
+          admission_date: form.admission_date,
+          class_id:       form.class_id || null,
+          section:        form.section.trim() || null,
+          medium:         form.medium,
+          caste_category: form.caste_category || null,
+          blood_group:    form.blood_group || null,
+          religion:       form.religion || null,
+          annual_income:  form.annual_income ? Number(form.annual_income) : null,
+          father_name:    form.father_name.trim(),
+          mother_name:    form.mother_name.trim() || null,
+          parent_phone:   form.parent_phone.trim(),
+          // THE BUG: the old 'address' field was collected into form
+          // state, validated, and shown in the UI — but never appeared
+          // anywhere in this insert. Every family's address, for every
+          // student ever admitted through this form, was silently
+          // discarded. These four replace it and are actually saved.
+          village_name:   form.village_name.trim() || null,
+          mandal_name:    form.mandal_name.trim() || null,
+          district_name:  form.district_name.trim() || null,
+          state:          form.state.trim() || null,
+          student_type:   form.student_type,
+          // Optional. Used to price the transport fee when transport is assigned later.
+          distance_from_school_km: distanceForPrice,
+          apaar_id:       form.apaar_id.trim() || null,
+          status:         'active',
+        })
+        .select()
+        .single();
+      if (!res.error) { newStudent = res.data; insertErr = null; break; }
+      insertErr = res.error;
+      const whichRule = `${res.error.message || ''} ${res.error.details || ''}`;
+      if (!(res.error.code === '23505' && whichRule.includes('students_sid_key'))) break;
+    }
 
     if (insertErr) {
-      if (insertErr.message?.includes('unique') || insertErr.code === '23505') {
-        // sid is auto-generated and never shown for editing — if that's
-        // what collided (now rare with a wider random range, but not
-        // impossible), telling the person to "use a different admission
-        // number" would be both wrong and unactionable, since they
-        // typed nothing that caused it. Without knowing which
-        // constraint fired, staying honest about that is safer than
-        // guessing wrong.
-        setError('This admission number or student ID is already in use. If your admission number is correct, just try submitting again.');
+      const whichRule = `${insertErr.message || ''} ${insertErr.details || ''}`;
+      if (insertErr.code === '23505' && (whichRule.includes('admission_no') || whichRule.includes('students_app_admission_no_key'))) {
+        // Someone else just took this number (two people saving at the same moment). Show a fresh suggestion.
+        setAdmNoTaken({ name: '' });
+        setError(`Admission number ${form.admission_no.trim()} was just taken in this school. Please use a different number.`);
+        loadSuggestedNumber();
+      } else if (insertErr.code === '23505') {
+        setError('This student could not be saved because of a duplicate record. Please try submitting again.');
       } else {
         setError('Failed to save student. Please try again.');
       }
@@ -210,14 +362,39 @@ export default function StudentAdmission() {
       });
     }
 
-    // The student is saved. Now look up the fees that apply to them. A problem here never undoes the
-    // admission: the screen just shows a note and the fees can still be created from the Fee Structure screen.
-    await loadFeePlan(newStudent.id);
+    // The student is saved. Create the fees ticked on the form. A problem here never undoes the admission: the
+    // fee list is shown again after saving, or the fees can be created from the Fee Structure screen ("Update dues").
+    setFeePlan(null); setFeePlanFailed(false); setFeePicks({}); setFeeError(''); setFeeResult(null); setFeeSkipped(false);
+    const previewReady = Array.isArray(feePreview) && !feePreviewBusy;
+    if (previewReady && feePreview.length === 0) {
+      setFeePlan([]);
+    } else if (previewReady) {
+      const ids = feePreview.filter((f) => isTickedOnForm(f)).map((f) => f.structure_id);
+      if (ids.length === 0) {
+        setFeeSkipped(true);
+      } else {
+        const { data: billed, error: billErr } = await supabase.rpc('bill_student_fees', { p_student: newStudent.id, p_year: feeYear, p_structures: ids });
+        if (billErr) {
+          console.error('Creating the fees for the new student failed:', billErr);
+          await loadFeePlan(newStudent.id);
+          setFeeError(billErr.message || 'Could not create the fees. Please try again.');
+        } else {
+          setFeeResult(billed);
+        }
+      }
+    } else {
+      await loadFeePlan(newStudent.id);
+    }
 
     clearDraft();
     resetValidation();
     setSaving(false);
     setAdmitted(newStudent);
+  }
+
+  // A fee is charged from the form when it has an amount and the person has not unticked it.
+  function isTickedOnForm(f) {
+    return f.amount !== null && f.amount !== undefined && !feeUnticked[f.structure_id];
   }
 
   async function loadFeePlan(studentId) {
@@ -252,10 +429,12 @@ export default function StudentAdmission() {
   }
 
   function admitAnother() {
-    setForm(EMPTY_FORM);
+    setForm(emptyForm());
     setAdmitted(null);
     setError('');
     setFeePlan(null); setFeePlanFailed(false); setFeePicks({}); setFeeError(''); setFeeResult(null); setFeeSkipped(false);
+    setYearChoice(''); setFeeUnticked({}); setAdmNoTaken(null); setDupWarn(null);
+    loadSuggestedNumber();
     resetValidation();
     resetBaseline();
   }
@@ -401,7 +580,7 @@ export default function StudentAdmission() {
         {hasDraft && (
           <DraftBanner
             lastSaved={lastSaved}
-            onRestore={() => setForm(restoreDraft())}
+            onRestore={() => setForm(freshDraft(restoreDraft()))}
             onDiscard={dismissDraft}
           />
         )}
@@ -452,7 +631,7 @@ export default function StudentAdmission() {
               error={errors.dob}
               touched={touched.dob}
               required
-              max={new Date().toISOString().slice(0, 10)}
+              max={istToday()}
               hint="Cannot be future date"
             />
             <FormField
@@ -546,12 +725,12 @@ export default function StudentAdmission() {
               name="admission_no"
               value={form.admission_no}
               onChange={update}
-              onBlur={touch}
+              onBlur={(n, v) => { touch(n, v); checkAdmissionNo(v); }}
               error={errors.admission_no}
               touched={touched.admission_no}
               required
               placeholder="e.g. 2025-001"
-              hint="Must be unique"
+              hint="Must be unique in this school"
             />
             <FormField
               label="Admission date"
@@ -562,9 +741,28 @@ export default function StudentAdmission() {
               onBlur={touch}
               error={errors.admission_date}
               touched={touched.admission_date}
-              max={new Date().toISOString().slice(0, 10)}
+              max={istToday()}
             />
           </div>
+
+          {(admNoTaken || (suggestedNo && form.admission_no.trim() !== suggestedNo)) && (
+            <div style={{ marginTop: -6, marginBottom: 16 }}>
+              {admNoTaken && (
+                <p style={{ margin: '0 0 4px', fontSize: 12, color: '#E05A5A' }}>
+                  ⚠ This number is already used in this school{admNoTaken.name ? ` (${admNoTaken.name})` : ''}.
+                </p>
+              )}
+              {suggestedNo && form.admission_no.trim() !== suggestedNo && (
+                <p style={{ margin: 0, fontSize: 12, color: 'rgba(255,255,255,0.5)' }}>
+                  Next number in your school: <span style={{ color: '#E8A020', fontWeight: 600 }}>{suggestedNo}</span>{' '}
+                  <button type="button" onClick={() => update('admission_no', suggestedNo)}
+                    style={{ background: 'transparent', border: '1px solid rgba(232,160,32,0.4)', borderRadius: 6, color: '#E8A020', fontSize: 11, padding: '2px 8px', cursor: 'pointer', fontFamily: 'inherit' }}>
+                    Use it
+                  </button>
+                </p>
+              )}
+            </div>
+          )}
 
           <div style={S.row2}>
             <FormField
@@ -619,7 +817,102 @@ export default function StudentAdmission() {
               ]}
             />
           </div>
+
+          <FormField
+            label="Distance from school, in km (optional)"
+            name="distance_from_school_km"
+            type="number"
+            value={form.distance_from_school_km}
+            onChange={update}
+            onBlur={touch}
+            error={errors.distance_from_school_km}
+            touched={touched.distance_from_school_km}
+            maxLength={5}
+            placeholder="e.g. 4.5"
+            hint="Used to price the transport fee when transport is assigned later"
+          />
         </div>
+
+        {/* Fees for the chosen class, from the Fee Structure — nothing is created until the student is admitted */}
+        {(() => {
+          const typeLabel = form.student_type === 'hostel' ? 'Hostel' : 'Day Scholar';
+          const hasAmount = (f) => f.amount !== null && f.amount !== undefined;
+          const priced = (feePreview || []).filter(hasAmount);
+          const later = (feePreview || []).filter((f) => !hasAmount(f));
+          const ticked = priced.filter((f) => !feeUnticked[f.structure_id]);
+          const total = ticked.reduce((sum, f) => sum + Number(f.amount), 0);
+          const note = { background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.2)', borderRadius: 10, padding: '10px 14px', fontSize: 12, color: '#E8A020' };
+          return (
+            <div style={{ ...S.card, border: '1px solid rgba(232,160,32,0.3)' }} data-testid="admission-fee-panel">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12 }}>
+                <div>
+                  <p style={{ ...S.sectionLabel, marginBottom: 4 }}>Fees · ఫీజులు</p>
+                  <p style={{ margin: 0, fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>Showing fees for: {typeLabel}</p>
+                </div>
+                <div style={{ flexShrink: 0 }}>
+                  <label htmlFor="adm-fee-year" style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.35)', marginBottom: 4 }}>Academic year</label>
+                  <select id="adm-fee-year" name="adm-fee-year" value={feeYear} onChange={(e) => setYearChoice(e.target.value)}
+                    style={{ padding: '8px 10px', background: '#111113', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 13, color: '#fff', outline: 'none', fontFamily: 'inherit', cursor: 'pointer' }}>
+                    {yearChoices.map((y) => <option key={y} value={y}>{y}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              {!form.class_id && (
+                <p style={{ margin: 0, fontSize: 12, color: 'rgba(255,255,255,0.4)' }}>Choose a class to see its fees.</p>
+              )}
+              {form.class_id && feePreviewBusy && (
+                <p style={{ margin: 0, fontSize: 12, color: 'rgba(255,255,255,0.4)' }}>Loading fees...</p>
+              )}
+              {form.class_id && feePreviewFailed && (
+                <div style={note}>The fees could not be loaded just now. You can still admit the student and create the fees afterwards.</div>
+              )}
+              {form.class_id && !feePreviewBusy && feePreview && feePreview.length === 0 && (
+                <div style={note}>No fees are set up for this class in {feeYear} yet. Add them on the Fee Structure screen. You can still admit the student.</div>
+              )}
+
+              {form.class_id && !feePreviewBusy && feePreview && feePreview.length > 0 && (
+                <>
+                  <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', margin: '0 0 4px' }}>
+                    Untick anything the school is waiving or will charge later. The ticked fees are created when you admit the student.
+                  </p>
+                  {priced.map((f) => (
+                    <label key={f.structure_id} htmlFor={`adm-prev-fee-${f.structure_id}`}
+                      style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.05)', cursor: 'pointer' }}>
+                      <input type="checkbox" id={`adm-prev-fee-${f.structure_id}`} name={`adm-prev-fee-${f.structure_id}`} checked={!feeUnticked[f.structure_id]}
+                        onChange={(e) => setFeeUnticked((u) => ({ ...u, [f.structure_id]: !e.target.checked }))}
+                        style={{ marginTop: 2, accentColor: '#E8A020', width: 16, height: 16, flexShrink: 0 }} />
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: 13, color: '#fff' }}>{f.fee_type}</span>
+                        <span style={{ display: 'block', fontSize: 11, color: 'rgba(255,255,255,0.4)', marginTop: 2 }}>
+                          {String(f.frequency || 'one_time').replace('_', ' ')}{f.due_date ? ` · due ${f.due_date}` : ''}
+                        </span>
+                      </span>
+                      <span style={{ fontSize: 13, color: '#E8A020', fontWeight: 600, flexShrink: 0 }}>{currency(f.amount)}</span>
+                    </label>
+                  ))}
+                  {later.length > 0 && (
+                    <>
+                      <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', margin: '12px 0 0', letterSpacing: 1, textTransform: 'uppercase' }}>Charged later</p>
+                      {later.map((f) => (
+                        <div key={f.structure_id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '10px 0', borderBottom: '1px solid rgba(255,255,255,0.05)', opacity: 0.6 }}>
+                          <span style={{ flex: 1, minWidth: 0 }}>
+                            <span style={{ display: 'block', fontSize: 13, color: '#fff' }}>{f.fee_type}</span>
+                            <span style={{ display: 'block', fontSize: 11, color: '#E8A020', marginTop: 2 }}>{f.reason || 'Amount cannot be worked out yet'}</span>
+                          </span>
+                          <span style={{ fontSize: 13, color: '#E8A020', fontWeight: 600, flexShrink: 0 }}>—</span>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                  <p style={{ margin: '12px 0 0', fontSize: 13, color: '#fff', fontWeight: 600 }}>
+                    To charge now: {ticked.length} fee{ticked.length === 1 ? '' : 's'} · <span style={{ color: '#E8A020' }}>{currency(total)}</span>
+                  </p>
+                </>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Section 3 — Parent details */}
         <div style={S.card}>
@@ -727,9 +1020,22 @@ export default function StudentAdmission() {
           </p>
         )}
 
+        {/* Looks like the same child — a warning, one more click to go on */}
+        {dupWarn && (
+          <div data-dup-warning="true" style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.25)', borderRadius: 10, padding: '12px 14px', marginBottom: 12, fontSize: 13, color: '#E8A020' }}>
+            A student with the same name, date of birth and father's name is already admitted: {dupWarn.full_name} ({dupWarn.sid}{dupWarn.classes?.class_name ? `, ${dupWarn.classes.class_name}` : ''}).
+            <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+              <button type="button" onClick={() => save({ skipDup: true })} disabled={saving}
+                style={{ padding: '8px 14px', border: 'none', borderRadius: 8, background: '#E8A020', color: '#111113', fontWeight: 700, cursor: 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
+                This is a different child — admit anyway
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Submit */}
         <button
-          onClick={save}
+          onClick={() => save()}
           disabled={saving}
           style={{
             width: '100%', padding: 14,
