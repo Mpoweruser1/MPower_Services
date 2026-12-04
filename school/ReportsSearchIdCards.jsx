@@ -7,6 +7,7 @@ import SchoolNav from '../shared/SchoolNav';
 import PrintHeader from '../shared/PrintHeader';
 import ReportRemark from '../shared/ReportRemark';
 import BugReporter from '../shared/BugReporter';
+import ReportPicker from '../shared/ReportPicker';
 import { canAccess } from '../shared/tierAccess';
 import {
   fetchAllPages, fetchAllIn, istToday, istDateOf, addDays, istDayStart, istDayEnd, fmtIstDate,
@@ -151,6 +152,15 @@ const REPORT_CATEGORIES = [
   { key: 'certificates',    label: 'Certificates' },
   { key: 'operations',      label: 'Operations' },
   { key: 'engagement',      label: 'Engagement & Admin' },
+];
+
+// The 8 categories above are folded into 4 tabs so the list fits on one screen
+// (23 reports in 4 groups of 5 to 7). Each tab still shows its category headings.
+const REPORT_TABS = [
+  { key: 'students',   label: 'Students & Certificates', categories: ['student_records', 'certificates'] },
+  { key: 'attendance', label: 'Attendance & Academics',  categories: ['attendance', 'academics'] },
+  { key: 'fees',       label: 'Fees & Operations',       categories: ['fees', 'operations'] },
+  { key: 'admin',      label: 'Admin & Compliance',      categories: ['compliance', 'engagement'] },
 ];
 
 // Indian academic year runs June to May, so "2026-27" means
@@ -768,6 +778,14 @@ export function ReportEngine({ userTier = 'basic' }) {
   const [result, setResult]     = useState(null);
   const [error, setError]       = useState('');
 
+  // Bring a freshly generated report into view (the list is now above it).
+  useEffect(() => {
+    if (result) {
+      const el = document.getElementById('report-result');
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [result]);
+
   // Reusable parameter system: a report declares what it needs via
   // `params` in REPORT_CATALOG, and one generic panel renders the
   // matching controls. Previously each report needing inputs had its
@@ -978,6 +996,237 @@ export function ReportEngine({ userTier = 'basic' }) {
     }
   }
 
+  // One tap on a report row. Tapping the report whose filters are open closes them;
+  // reports with no filters run straight away; the rest open their filters under the row.
+  function handleReportTap(report) {
+    if (report.link) { navigate(report.link); return; }
+    if (report.id === 'udise_format') {
+      setError('UDISE+ format export isn\'t built yet — it needs the exact government field mapping confirmed first, rather than guessing at a compliance format.');
+      return;
+    }
+    if (showFilterPanel && filterPanelFor === report.id) { setShowFilterPanel(false); return; }
+    runReport(report);
+  }
+
+  // Filters for one report, drawn directly under that report's row in the list.
+  function renderFilterPanel(report) {
+    if (!showFilterPanel || filterPanelFor !== report.id) return null;
+    const p = report.params || [];
+    const ready = paramsReady(report);
+    return (
+      <div className="no-print" style={{ ...S.card, border: '1px solid rgba(232,160,32,0.3)' }}>
+        <p style={{ fontSize: 12, color: '#E8A020', fontWeight: 600, marginBottom: 14 }}>{report.name}</p>
+
+        {p.includes('class') && (
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="reports-param-class" style={S.label}>Class *</label>
+            <select id="reports-param-class" name="reports-param-class" value={selectedClassId}
+              onChange={(e) => { setSelectedClassId(e.target.value); loadParamExams(e.target.value); }}
+              style={{ ...S.input, cursor: 'pointer' }}>
+              <option value="">-- Select class --</option>
+              {/* Medium shown because a bilingual school legitimately has two
+                  classes with the same name — e.g. "Class 2" exists as both
+                  English Medium and Telugu Medium, each with its own students
+                  and exams. Without the medium they are indistinguishable in
+                  the dropdown. */}
+              {paramClasses.map((cl) => (
+                <option key={cl.id} value={cl.id}>
+                  {cl.class_name}{cl.medium ? ` · ${cl.medium}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {p.includes('exam') && (
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="reports-param-exam" style={S.label}>Exam *</label>
+            <select id="reports-param-exam" name="reports-param-exam" value={selectedExamId}
+              onChange={(e) => setSelectedExamId(e.target.value)}
+              disabled={!selectedClassId}
+              style={{ ...S.input, cursor: selectedClassId ? 'pointer' : 'not-allowed', opacity: selectedClassId ? 1 : 0.5 }}>
+              <option value="">{selectedClassId ? '-- Select exam --' : 'Choose a class first'}</option>
+              {paramExams.map((ex) => (
+                <option key={ex.id} value={ex.id}>
+                  {ex.exam_name}{ex.start_date ? ` · ${ex.start_date}` : ''}
+                </option>
+              ))}
+            </select>
+            {selectedClassId && paramExams.length === 0 && (
+              <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 6 }}>
+                No exams recorded for this class yet.
+              </p>
+            )}
+          </div>
+        )}
+
+        {p.includes('academicYear') && (
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="reports-academic-year-start" style={S.label}>Academic year starting</label>
+            <select id="reports-academic-year-start" name="reports-academic-year-start" value={academicYearStart}
+              onChange={(e) => setAcademicYearStart(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
+              {Array.from({ length: 6 }, (_, i) => schoolYear.startYear - i).map((y) => {
+                const yr = academicYearStartingIn(y, yc.month, yc.day);
+                return <option key={y} value={y}>{yr.label} ({fmtIstDate(yr.start)} – {fmtIstDate(yr.end)})</option>;
+              })}
+            </select>
+          </div>
+        )}
+
+        {p.includes('dateRange') && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+            <div>
+              <label htmlFor="reports-date-from" style={S.label}>From</label>
+              <input id="reports-date-from" name="reports-date-from" type="date" value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)} style={S.input} />
+            </div>
+            <div>
+              <label htmlFor="reports-date-to" style={S.label}>To</label>
+              <input id="reports-date-to" name="reports-date-to" type="date" value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)} style={S.input} />
+            </div>
+          </div>
+        )}
+
+        {(p.includes('threshold') || p.includes('minDays')) && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+            {p.includes('threshold') && (
+              <div>
+                <label htmlFor="reports-threshold" style={S.label}>Below (%)</label>
+                <input id="reports-threshold" name="reports-threshold" inputMode="numeric" value={threshold}
+                  onChange={(e) => setThreshold(e.target.value.replace(/\D/g, '').slice(0, 3))} style={S.input} />
+              </div>
+            )}
+            {p.includes('minDays') && (
+              <div>
+                {/* Stops a student with 2 records being flagged at 50%.
+                    Was hardcoded at 10 and invisible, which made an
+                    empty report impossible to explain. */}
+                <label htmlFor="reports-min-days" style={S.label}>Min days recorded</label>
+                <input id="reports-min-days" name="reports-min-days" inputMode="numeric" value={minDays}
+                  onChange={(e) => setMinDays(e.target.value.replace(/\D/g, '').slice(0, 3))} style={S.input} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {p.includes('overdueOnly') && (
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="reports-overdue-only" style={S.label}>Which dues</label>
+            <select id="reports-overdue-only" name="reports-overdue-only" value={overdueOnly ? 'yes' : 'no'}
+              onChange={(e) => setOverdueOnly(e.target.value === 'yes')} style={{ ...S.input, cursor: 'pointer' }}>
+              <option value="yes">Overdue only (past due date)</option>
+              <option value="no">All unpaid dues</option>
+            </select>
+          </div>
+        )}
+
+        {p.includes('fieldGroups') && (
+          <div style={{ marginBottom: 14 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <label style={S.label}>Which fields to include</label>
+              {/* "Select all" removed — selecting all 5 groups is
+                  exactly what produced the illegible, character-
+                  by-character wrapped printout found in testing
+                  (22 columns on one A4 landscape page). Capped
+                  instead, with a live count so the limit is
+                  visible before anyone hits it. */}
+              <span style={{ fontSize: 11, color: Object.values(fieldGroups).filter((v) => v !== false).length >= MAX_FIELD_GROUPS ? '#E8A020' : 'rgba(255,255,255,0.35)' }}>
+                {Object.values(fieldGroups).filter((v) => v !== false).length} of {MAX_FIELD_GROUPS} selected
+              </span>
+            </div>
+            {Object.entries(FIELD_GROUPS).map(([key, group]) => {
+              const checkedCount = Object.values(fieldGroups).filter((v) => v !== false).length;
+              const isChecked = fieldGroups[key] !== false;
+              const atLimit = !isChecked && checkedCount >= MAX_FIELD_GROUPS;
+              return (
+                <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', fontSize: 13, color: atLimit ? 'rgba(255,255,255,0.3)' : '#fff', cursor: atLimit ? 'not-allowed' : 'pointer' }}>
+                  <input type="checkbox" id={`reports-field-group-${key}`} name={`reports-field-group-${key}`}
+                    checked={isChecked}
+                    disabled={atLimit}
+                    onChange={(e) => {
+                      if (e.target.checked && checkedCount >= MAX_FIELD_GROUPS) return; // belt-and-suspenders alongside disabled
+                      setFieldGroups((prev) => ({ ...prev, [key]: e.target.checked }));
+                    }} />
+                  {group.label}
+                </label>
+              );
+            })}
+            <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 6 }}>
+              S.No and Full name are always included. Up to {MAX_FIELD_GROUPS} field groups at once, so the printed page stays readable — uncheck one to pick a different group.
+            </p>
+          </div>
+        )}
+
+        {(p.includes('caste') || p.includes('gender')) && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
+            {p.includes('caste') && (
+              <div>
+                <label htmlFor="reports-caste-filter" style={S.label}>Caste category</label>
+                <select id="reports-caste-filter" name="reports-caste-filter" value={casteFilter}
+                  onChange={(e) => setCasteFilter(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
+                  <option value="">All categories</option>
+                  {FILTER_CASTE_CATEGORIES.map((x) => <option key={x} value={x}>{x}</option>)}
+                </select>
+              </div>
+            )}
+            {p.includes('gender') && (
+              <div>
+                <label htmlFor="reports-gender-filter" style={S.label}>Gender</label>
+                <select id="reports-gender-filter" name="reports-gender-filter" value={genderFilter}
+                  onChange={(e) => setGenderFilter(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
+                  <option value="">All genders</option>
+                  {FILTER_GENDERS.map((g) => <option key={g} value={g}>{g}</option>)}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+
+        {p.includes('village') && (
+          <div style={{ marginBottom: 14 }}>
+            <label style={S.label}>Village (optional)</label>
+            {/* Suggestions are real village_name values already used by
+                this school's own students, not a lookup-table search —
+                selecting one guarantees an exact match against real
+                records. */}
+            {villageFilterName ? (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'rgba(106,170,144,0.08)', border: '1px solid rgba(106,170,144,0.2)', borderRadius: 8 }}>
+                <span style={{ fontSize: 13, color: '#fff' }}>{villageFilterName}</span>
+                <button onClick={() => setVillageFilterName('')}
+                  style={{ background: 'none', border: '1px solid rgba(255,255,255,0.15)', borderRadius: 6, color: 'rgba(255,255,255,0.5)', padding: '3px 8px', fontSize: 11, cursor: 'pointer' }}>
+                  Clear
+                </button>
+              </div>
+            ) : (
+              <>
+                <input id="reports-village-filter-query" name="reports-village-filter-query" value={villageFilterQuery}
+                  onChange={(e) => searchVillageFilter(e.target.value)} placeholder="Search village name..." style={S.input} />
+                {villageFilterResults.map((name) => (
+                  <div key={name} onClick={() => { setVillageFilterName(name); setVillageFilterQuery(''); setVillageFilterResults([]); }}
+                    style={{ padding: '7px 10px', cursor: 'pointer', fontSize: 12, color: '#fff', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                    {name}
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={() => setShowFilterPanel(false)}
+            style={{ flex: 1, padding: 10, border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, background: 'transparent', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
+            Cancel
+          </button>
+          <button onClick={() => runReport(report, collectParams(report))} disabled={!ready}
+            style={{ flex: 2, padding: 10, border: 'none', borderRadius: 8, background: ready ? '#E8A020' : 'rgba(255,255,255,0.08)', color: ready ? '#111113' : 'rgba(255,255,255,0.3)', cursor: ready ? 'pointer' : 'not-allowed', fontSize: 12, fontWeight: 700, fontFamily: 'inherit' }}>
+            Run report →
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={S.page}>
       <style>{`
@@ -1014,279 +1263,18 @@ export function ReportEngine({ userTier = 'basic' }) {
             category with every report locked for the current tier
             still shows, so upgrading is visible, not hidden. */}
         <div className="no-print" style={{ marginBottom: 20 }}>
-          {REPORT_CATEGORIES.map((cat) => {
-            const catReports = REPORT_CATALOG.filter((r) => r.category === cat.key);
-            if (catReports.length === 0) return null;
-            return (
-              <div key={cat.key} style={{ marginBottom: 22 }}>
-                <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', letterSpacing: '1.5px', textTransform: 'uppercase', marginBottom: 8, paddingLeft: 2 }}>
-                  {cat.label}
-                </p>
-                {catReports.map((report) => {
-                  const locked    = !canAccess(userTier, report.tier);
-                  const isRunning = running === report.id;
-                  return (
-                    <div key={report.id}
-                      onClick={() => {
-                        if (locked || running) return;
-                        if (report.link) { navigate(report.link); return; }
-                        if (report.id === 'udise_format') {
-                          setError('UDISE+ format export isn\'t built yet — it needs the exact government field mapping confirmed first, rather than guessing at a compliance format.');
-                          return;
-                        }
-                        runReport(report);
-                      }}
-                      style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '14px 16px', background: '#161618', border: `1px solid ${result?.report.id === report.id ? 'rgba(232,160,32,0.3)' : 'rgba(255,255,255,0.07)'}`, borderRadius: 10, marginBottom: 8, cursor: locked || running ? 'not-allowed' : 'pointer', opacity: locked ? 0.4 : 1 }}>
-                      <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                        <span style={{ fontSize: 20 }}>{report.icon}</span>
-                        <span style={{ fontSize: 13, color: '#fff', fontWeight: 500 }}>{report.name}</span>
-                      </div>
-                      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
-                        {locked && (
-                          <span style={{ fontSize: 10, padding: '2px 8px', borderRadius: 10, background: 'rgba(232,160,32,0.12)', color: '#E8A020' }}>
-                            🔒 {report.tier}
-                          </span>
-                        )}
-                        {isRunning && (
-                          <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>Running...</span>
-                        )}
-                        {!locked && !isRunning && (
-                          <span style={{ fontSize: 12, color: '#E8A020' }}>{report.link ? 'Open →' : 'Run →'}</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })}
+          <ReportPicker
+            tabs={REPORT_TABS}
+            categories={REPORT_CATEGORIES}
+            reports={REPORT_CATALOG}
+            storageKey="school"
+            isLocked={(report) => !canAccess(userTier, report.tier)}
+            runningId={running}
+            highlightId={result?.report.id}
+            onSelect={handleReportTap}
+            renderPanel={renderFilterPanel}
+          />
         </div>
-
-        {/* Filter panel — shown before running whichever report needs
-            real inputs first, unlike every other report here which
-            runs immediately */}
-        {/* ONE generic parameter panel for every report that declares
-            `params`. Renders only the controls that report asks for,
-            so adding a filter to another report is a catalog change
-            rather than another copy of this markup. */}
-        {showFilterPanel && (() => {
-          const report = REPORT_CATALOG.find((r) => r.id === filterPanelFor);
-          if (!report) return null;
-          const p = report.params || [];
-          const ready = paramsReady(report);
-          return (
-            <div className="no-print" style={{ ...S.card, border: '1px solid rgba(232,160,32,0.3)' }}>
-              <p style={{ fontSize: 12, color: '#E8A020', fontWeight: 600, marginBottom: 14 }}>{report.name}</p>
-
-              {p.includes('class') && (
-                <div style={{ marginBottom: 14 }}>
-                  <label htmlFor="reports-param-class" style={S.label}>Class *</label>
-                  <select id="reports-param-class" name="reports-param-class" value={selectedClassId}
-                    onChange={(e) => { setSelectedClassId(e.target.value); loadParamExams(e.target.value); }}
-                    style={{ ...S.input, cursor: 'pointer' }}>
-                    <option value="">-- Select class --</option>
-                    {/* Medium shown because a bilingual school legitimately has two
-                        classes with the same name — e.g. "Class 2" exists as both
-                        English Medium and Telugu Medium, each with its own students
-                        and exams. Without the medium they are indistinguishable in
-                        the dropdown. */}
-                    {paramClasses.map((cl) => (
-                      <option key={cl.id} value={cl.id}>
-                        {cl.class_name}{cl.medium ? ` · ${cl.medium}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {p.includes('exam') && (
-                <div style={{ marginBottom: 14 }}>
-                  <label htmlFor="reports-param-exam" style={S.label}>Exam *</label>
-                  <select id="reports-param-exam" name="reports-param-exam" value={selectedExamId}
-                    onChange={(e) => setSelectedExamId(e.target.value)}
-                    disabled={!selectedClassId}
-                    style={{ ...S.input, cursor: selectedClassId ? 'pointer' : 'not-allowed', opacity: selectedClassId ? 1 : 0.5 }}>
-                    <option value="">{selectedClassId ? '-- Select exam --' : 'Choose a class first'}</option>
-                    {paramExams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.exam_name}{ex.start_date ? ` · ${ex.start_date}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  {selectedClassId && paramExams.length === 0 && (
-                    <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 6 }}>
-                      No exams recorded for this class yet.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {p.includes('academicYear') && (
-                <div style={{ marginBottom: 14 }}>
-                  <label htmlFor="reports-academic-year-start" style={S.label}>Academic year starting</label>
-                  <select id="reports-academic-year-start" name="reports-academic-year-start" value={academicYearStart}
-                    onChange={(e) => setAcademicYearStart(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
-                    {Array.from({ length: 6 }, (_, i) => schoolYear.startYear - i).map((y) => {
-                      const yr = academicYearStartingIn(y, yc.month, yc.day);
-                      return <option key={y} value={y}>{yr.label} ({fmtIstDate(yr.start)} – {fmtIstDate(yr.end)})</option>;
-                    })}
-                  </select>
-                </div>
-              )}
-
-              {p.includes('dateRange') && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-                  <div>
-                    <label htmlFor="reports-date-from" style={S.label}>From</label>
-                    <input id="reports-date-from" name="reports-date-from" type="date" value={dateFrom}
-                      onChange={(e) => setDateFrom(e.target.value)} style={S.input} />
-                  </div>
-                  <div>
-                    <label htmlFor="reports-date-to" style={S.label}>To</label>
-                    <input id="reports-date-to" name="reports-date-to" type="date" value={dateTo}
-                      onChange={(e) => setDateTo(e.target.value)} style={S.input} />
-                  </div>
-                </div>
-              )}
-
-              {(p.includes('threshold') || p.includes('minDays')) && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-                  {p.includes('threshold') && (
-                    <div>
-                      <label htmlFor="reports-threshold" style={S.label}>Below (%)</label>
-                      <input id="reports-threshold" name="reports-threshold" inputMode="numeric" value={threshold}
-                        onChange={(e) => setThreshold(e.target.value.replace(/\D/g, '').slice(0, 3))} style={S.input} />
-                    </div>
-                  )}
-                  {p.includes('minDays') && (
-                    <div>
-                      {/* Stops a student with 2 records being flagged at 50%.
-                          Was hardcoded at 10 and invisible, which made an
-                          empty report impossible to explain. */}
-                      <label htmlFor="reports-min-days" style={S.label}>Min days recorded</label>
-                      <input id="reports-min-days" name="reports-min-days" inputMode="numeric" value={minDays}
-                        onChange={(e) => setMinDays(e.target.value.replace(/\D/g, '').slice(0, 3))} style={S.input} />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {p.includes('overdueOnly') && (
-                <div style={{ marginBottom: 14 }}>
-                  <label htmlFor="reports-overdue-only" style={S.label}>Which dues</label>
-                  <select id="reports-overdue-only" name="reports-overdue-only" value={overdueOnly ? 'yes' : 'no'}
-                    onChange={(e) => setOverdueOnly(e.target.value === 'yes')} style={{ ...S.input, cursor: 'pointer' }}>
-                    <option value="yes">Overdue only (past due date)</option>
-                    <option value="no">All unpaid dues</option>
-                  </select>
-                </div>
-              )}
-
-              {p.includes('fieldGroups') && (
-                <div style={{ marginBottom: 14 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                    <label style={S.label}>Which fields to include</label>
-                    {/* "Select all" removed — selecting all 5 groups is
-                        exactly what produced the illegible, character-
-                        by-character wrapped printout found in testing
-                        (22 columns on one A4 landscape page). Capped
-                        instead, with a live count so the limit is
-                        visible before anyone hits it. */}
-                    <span style={{ fontSize: 11, color: Object.values(fieldGroups).filter((v) => v !== false).length >= MAX_FIELD_GROUPS ? '#E8A020' : 'rgba(255,255,255,0.35)' }}>
-                      {Object.values(fieldGroups).filter((v) => v !== false).length} of {MAX_FIELD_GROUPS} selected
-                    </span>
-                  </div>
-                  {Object.entries(FIELD_GROUPS).map(([key, group]) => {
-                    const checkedCount = Object.values(fieldGroups).filter((v) => v !== false).length;
-                    const isChecked = fieldGroups[key] !== false;
-                    const atLimit = !isChecked && checkedCount >= MAX_FIELD_GROUPS;
-                    return (
-                      <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 0', fontSize: 13, color: atLimit ? 'rgba(255,255,255,0.3)' : '#fff', cursor: atLimit ? 'not-allowed' : 'pointer' }}>
-                        <input type="checkbox" id={`reports-field-group-${key}`} name={`reports-field-group-${key}`}
-                          checked={isChecked}
-                          disabled={atLimit}
-                          onChange={(e) => {
-                            if (e.target.checked && checkedCount >= MAX_FIELD_GROUPS) return; // belt-and-suspenders alongside disabled
-                            setFieldGroups((prev) => ({ ...prev, [key]: e.target.checked }));
-                          }} />
-                        {group.label}
-                      </label>
-                    );
-                  })}
-                  <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginTop: 6 }}>
-                    S.No and Full name are always included. Up to {MAX_FIELD_GROUPS} field groups at once, so the printed page stays readable — uncheck one to pick a different group.
-                  </p>
-                </div>
-              )}
-
-              {(p.includes('caste') || p.includes('gender')) && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-                  {p.includes('caste') && (
-                    <div>
-                      <label htmlFor="reports-caste-filter" style={S.label}>Caste category</label>
-                      <select id="reports-caste-filter" name="reports-caste-filter" value={casteFilter}
-                        onChange={(e) => setCasteFilter(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
-                        <option value="">All categories</option>
-                        {FILTER_CASTE_CATEGORIES.map((x) => <option key={x} value={x}>{x}</option>)}
-                      </select>
-                    </div>
-                  )}
-                  {p.includes('gender') && (
-                    <div>
-                      <label htmlFor="reports-gender-filter" style={S.label}>Gender</label>
-                      <select id="reports-gender-filter" name="reports-gender-filter" value={genderFilter}
-                        onChange={(e) => setGenderFilter(e.target.value)} style={{ ...S.input, cursor: 'pointer' }}>
-                        <option value="">All genders</option>
-                        {FILTER_GENDERS.map((g) => <option key={g} value={g}>{g}</option>)}
-                      </select>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {p.includes('village') && (
-                <div style={{ marginBottom: 14 }}>
-                  <label style={S.label}>Village (optional)</label>
-                  {/* Suggestions are real village_name values already used by
-                      this school's own students, not a lookup-table search —
-                      selecting one guarantees an exact match against real
-                      records. */}
-                  {villageFilterName ? (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'rgba(106,170,144,0.08)', border: '1px solid rgba(106,170,144,0.2)', borderRadius: 8 }}>
-                      <span style={{ fontSize: 13, color: '#fff' }}>{villageFilterName}</span>
-                      <button onClick={() => setVillageFilterName('')}
-                        style={{ background: 'none', border: '1px solid rgba(255,255,255,0.15)', borderRadius: 6, color: 'rgba(255,255,255,0.5)', padding: '3px 8px', fontSize: 11, cursor: 'pointer' }}>
-                        Clear
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <input id="reports-village-filter-query" name="reports-village-filter-query" value={villageFilterQuery}
-                        onChange={(e) => searchVillageFilter(e.target.value)} placeholder="Search village name..." style={S.input} />
-                      {villageFilterResults.map((name) => (
-                        <div key={name} onClick={() => { setVillageFilterName(name); setVillageFilterQuery(''); setVillageFilterResults([]); }}
-                          style={{ padding: '7px 10px', cursor: 'pointer', fontSize: 12, color: '#fff', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                          {name}
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button onClick={() => setShowFilterPanel(false)}
-                  style={{ flex: 1, padding: 10, border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, background: 'transparent', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
-                  Cancel
-                </button>
-                <button onClick={() => runReport(report, collectParams(report))} disabled={!ready}
-                  style={{ flex: 2, padding: 10, border: 'none', borderRadius: 8, background: ready ? '#E8A020' : 'rgba(255,255,255,0.08)', color: ready ? '#111113' : 'rgba(255,255,255,0.3)', cursor: ready ? 'pointer' : 'not-allowed', fontSize: 12, fontWeight: 700, fontFamily: 'inherit' }}>
-                  Run report →
-                </button>
-              </div>
-            </div>
-          );
-        })()}
 
         {/* Report result */}
         {result && (
@@ -1315,7 +1303,7 @@ export function ReportEngine({ userTier = 'basic' }) {
               width rather than needing to fit fewer columns into a
               narrower page. Every other report is unaffected — this
               class is still scoped to student_full_details only. */}
-          <div className={`print-safe${result.report.id === 'student_full_details' ? ' print-wide-report' : ''}`} style={S.card}>
+          <div id="report-result" className={`print-safe${result.report.id === 'student_full_details' ? ' print-wide-report' : ''}`} style={S.card}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 14 }}>
               <div>
                 <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: '#fff' }}>{result.report.name}</p>
