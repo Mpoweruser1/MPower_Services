@@ -12,6 +12,10 @@ import CorrectionRequest, { STUDENT_FIELDS } from '../shared/CorrectionRequest';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 
+// Typed search text goes inside a filter list: commas, brackets and wildcard characters are turned into spaces
+// so they cannot change what the filter means.
+const safeSearch = (q) => String(q).replace(/[,()*\\%_]/g, ' ').trim();
+
 // class_id (belongs to ManageClasses, not a "correction"), parent_phone
 // and blood_group (direct-edit below, not request-based) are excluded
 // from the correction dropdown — everything else in STUDENT_FIELDS
@@ -44,12 +48,14 @@ function StudentSearch({ appId, onSelect }) {
     setQuery(q);
     if (q.trim().length < 2) { setResults([]); return; }
     setSearching(true);
+    const term = safeSearch(q);
+    if (term.length < 2) { setResults([]); setSearching(false); return; }
     const { data } = await supabase
       .from('students')
       .select('id, full_name, sid, section, classes(class_name)')
       .eq('app_id', appId)
       .eq('status', 'active')
-      .or(`full_name.ilike.%${q}%,sid.ilike.%${q}%`)
+      .or(`full_name.ilike.%${term}%,sid.ilike.%${term}%`)
       .limit(8);
     setResults(data || []);
     setSearching(false);

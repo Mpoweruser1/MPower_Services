@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -26,7 +27,7 @@ export default function PTMScheduling() {
   const [message, setMessage]   = useState('');
 
   const [form, setForm] = useState({
-    title: '', class_id: '', session_date: new Date().toISOString().slice(0, 10),
+    title: '', class_id: '', session_date: istToday(),
     start_time: '15:00', slot_minutes: '10', slot_count: '20',
   });
 
@@ -97,7 +98,7 @@ export default function PTMScheduling() {
     }
 
     setShowCreate(false);
-    setForm({ title: '', class_id: '', session_date: new Date().toISOString().slice(0, 10), start_time: '15:00', slot_minutes: '10', slot_count: '20' });
+    setForm({ title: '', class_id: '', session_date: istToday(), start_time: '15:00', slot_minutes: '10', slot_count: '20' });
     setMessage(`✅ Session created with ${count} slots.`);
     loadSessions();
   }

@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -11,9 +12,10 @@ const S = {
   card: { background: '#161618', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 12, padding: 16, marginBottom: 12 },
 };
 
+// 'YYYY-MM-DD' -> 'M-D', read from the text so the browser's time zone cannot shift the day.
 function monthDay(dateStr) {
-  const d = new Date(dateStr);
-  return `${d.getMonth() + 1}-${d.getDate()}`;
+  const [, m, d] = String(dateStr).slice(0, 10).split('-').map(Number);
+  return `${m}-${d}`;
 }
 
 export default function BirthdayWishes() {
@@ -35,7 +37,7 @@ export default function BirthdayWishes() {
       .eq('app_id', tenant.appId).eq('status', 'active');
 
     const now = new Date();
-    const todayMD = `${now.getMonth() + 1}-${now.getDate()}`;
+    const todayMD = monthDay(istToday());
 
     const withBirthday = (students || []).filter((s) => s.dob);
     const todayList = withBirthday.filter((s) => monthDay(s.dob) === todayMD);
@@ -53,7 +55,7 @@ export default function BirthdayWishes() {
 
     const { data: logs } = await supabase
       .from('birthday_wish_log').select('student_id, status')
-      .eq('app_id', tenant.appId).eq('wish_date', now.toISOString().slice(0, 10));
+      .eq('app_id', tenant.appId).eq('wish_date', istToday());
     const logMap = Object.fromEntries((logs || []).map((l) => [l.student_id, l.status]));
 
     setToday(todayList.map((s) => ({ ...s, sentStatus: logMap[s.id] || 'pending' })));
@@ -61,30 +63,58 @@ export default function BirthdayWishes() {
     setLoading(false);
   }
 
-  async function sendWish(student) {
+  // Returns '' when the wish really went out, otherwise the reason it did not.
+  async function sendWish(student, quiet = false) {
     setSending((s) => ({ ...s, [student.id]: true }));
+    let problem = '';
     try {
-      await supabase.functions.invoke('send-whatsapp', {
+      // invoke() does not throw when WhatsApp fails, and the function answers 200 even when nothing was sent,
+      // so only "sent > 0" counts. A wish is logged as sent only when it really went out.
+      const { data, error: waErr } = await supabase.functions.invoke('send-whatsapp', {
         body: {
-          type: 'birthday_wish', phone: student.parent_phone,
+          type: 'birthday_wish', studentId: student.id, phone: student.parent_phone,
           studentName: student.full_name, className: student.classes?.class_name,
         },
       });
-      await supabase.from('birthday_wish_log').upsert({
-        app_id: tenant.appId, student_id: student.id, wish_type: 'student',
-        wish_date: new Date().toISOString().slice(0, 10),
-        sent_at: new Date().toISOString(), status: 'sent',
-      }, { onConflict: 'student_id,wish_type,wish_date' });
-    } catch {
-      // leave as pending, staff can retry
+      if (waErr) {
+        console.error('Birthday wish could not be sent:', waErr);
+        problem = 'the WhatsApp service returned an error';
+      } else if (data?.skipped) {
+        problem = 'no approved WhatsApp template exists for birthday wishes yet';
+      } else if (!(data?.sent > 0)) {
+        problem = data?.opted_out > 0 ? 'the parent has opted out of messages'
+          : data?.no_phone > 0 ? 'there is no phone number for the parent'
+          : 'the message could not be delivered';
+      } else {
+        const { error: logErr } = await supabase.from('birthday_wish_log').upsert({
+          app_id: tenant.appId, student_id: student.id, wish_type: 'student',
+          wish_date: istToday(),
+          sent_at: new Date().toISOString(), status: 'sent',
+        }, { onConflict: 'student_id,wish_type,wish_date' });
+        if (logErr) {
+          console.error('Birthday wish was sent but not recorded:', logErr);
+          alert(`The wish to ${student.full_name}'s parent was sent, but could not be recorded. Do not send it again.`);
+        }
+      }
+    } catch (err) {
+      console.error('Birthday wish failed:', err);
+      problem = 'something went wrong';
     }
+    if (problem && !quiet) alert(`The wish to ${student.full_name}'s parent was NOT sent: ${problem}.`);
     setSending((s) => ({ ...s, [student.id]: false }));
-    load();
+    if (!quiet) load();
+    return problem;
   }
 
   async function sendAllPending() {
     const pending = today.filter((s) => s.sentStatus !== 'sent');
-    for (const s of pending) await sendWish(s);
+    const problems = [];
+    for (const s of pending) {
+      const problem = await sendWish(s, true);
+      if (problem) problems.push(`${s.full_name}: ${problem}`);
+    }
+    if (problems.length) alert(`${problems.length} of ${pending.length} wishes were NOT sent:\n\n${problems.join('\n')}`);
+    load();
   }
 
   // Was returning with no navigation at all — if this screen's data

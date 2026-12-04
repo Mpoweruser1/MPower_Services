@@ -11,6 +11,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday, tenantAcademicYear } from '../shared/schoolDates';
 
 function gradeFor(pct, boardType = 'state_board') {
   const passThreshold = boardType === 'cbse' ? 33 : 35;
@@ -49,8 +50,8 @@ export default function MarksEntry() {
   const [message, setMessage] = useState('');
 
   const [newExam, setNewExam] = useState({
-    exam_name: '', exam_type: 'Term 1', academic_year: `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(2)}`,
-    class_id: '', start_date: new Date().toISOString().slice(0, 10),
+    exam_name: '', exam_type: 'Term 1', academic_year: tenantAcademicYear(tenant).label,
+    class_id: '', start_date: istToday(),
   });
 
   useEffect(() => {
@@ -108,8 +109,15 @@ export default function MarksEntry() {
     setMarks(marksMap);
   }
 
+  // Theory + internal is out of 100 (see the percentage below), so the two together can never go above 100.
   function updateMark(studentId, field, value) {
-    setMarks((m) => ({ ...m, [studentId]: { ...m[studentId], [field]: value.replace(/[^0-9]/g, '') } }));
+    setMarks((m) => {
+      const other = field === 'theory' ? 'internal' : 'theory';
+      const room = Math.max(0, 100 - Number(m[studentId]?.[other] || 0));
+      let clean = value.replace(/[^0-9]/g, '').replace(/^0+(\d)/, '$1');
+      if (clean !== '' && Number(clean) > room) clean = String(room);
+      return { ...m, [studentId]: { ...m[studentId], [field]: clean } };
+    });
   }
 
   async function saveAll() {
@@ -136,6 +144,7 @@ export default function MarksEntry() {
       });
 
     if (rows.length === 0) { setMessage('No marks entered yet.'); setSaving(false); return; }
+    if (rows.some((r) => r.total > 100)) { setMessage('Theory + internal marks cannot be more than 100 for a student.'); setSaving(false); return; }
 
     const { error } = await supabase.from('marks').upsert(rows, { onConflict: 'exam_id,subject_id,student_id' });
     setSaving(false);

@@ -12,6 +12,7 @@ import PrintHeader from '../shared/PrintHeader';
 import { exportToExcel } from '../shared/exportExcel';
 import TierGate from '../shared/TierGate';
 import BugReporter from '../shared/BugReporter';
+import { istToday, fetchAllPages } from '../shared/schoolDates';
 
 const WELFARE_CATEGORIES = ['SC', 'ST', 'BC-A', 'BC-B', 'BC-C', 'BC-D', 'BC-E', 'EWS'];
 
@@ -34,11 +35,11 @@ function HostelWelfareReportContent() {
 
   async function load() {
     setLoading(true);
-    const { data } = await supabase
+    const data = await fetchAllPages((from, to) => supabase
       .from('students')
       .select('id, full_name, sid, caste_category, class_id, classes(class_name, class_order)')
-      .eq('app_id', tenant.appId).eq('status', 'active').eq('student_type', 'hostel');
-    setStudents(data || []);
+      .eq('app_id', tenant.appId).eq('status', 'active').eq('student_type', 'hostel').order('id').range(from, to));
+    setStudents(data);
 
     const { data: classRows } = await supabase.from('classes').select('id, class_name').eq('app_id', tenant.appId).order('class_order');
     setClasses(classRows || []);
@@ -65,12 +66,12 @@ function HostelWelfareReportContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `hostel_welfare_report_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `hostel_welfare_report_${istToday()}.csv`;
     a.click();
   }
 
   function exportExcelFile() {
-    exportToExcel(`hostel_welfare_report_${new Date().toISOString().slice(0, 10)}`, [
+    exportToExcel(`hostel_welfare_report_${istToday()}`, [
       { name: 'Hostel Welfare Report', headers: exportHeaders, rows: exportRows },
     ]);
   }

@@ -5,6 +5,10 @@ import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 
+// Typed search text goes inside a filter list: commas, brackets and wildcard characters are turned into spaces
+// so they cannot change what the filter means.
+const safeSearch = (q) => String(q).replace(/[,()*\\%_]/g, ' ').trim();
+
 const ACTIVITY_TYPES = ['Sports', 'NCC', 'NSS', 'Trip', 'Cultural', 'Other'];
 
 const S = {
@@ -164,7 +168,7 @@ export default function ActivitiesCoaching() {
       .select('id, full_name, sid, classes(class_name)')
       .eq('app_id', tenant.appId)
       .eq('status', 'active')
-      .or(`full_name.ilike.%${q}%,sid.ilike.%${q}%`)
+      .or(`full_name.ilike.%${safeSearch(q)}%,sid.ilike.%${safeSearch(q)}%`)
       .limit(8);
     if (error) { console.error('Searching students failed:', error); return; }
     setStudentResults((data || []).filter((s) => !alreadyIn.has(s.id)));

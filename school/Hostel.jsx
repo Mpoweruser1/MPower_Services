@@ -5,6 +5,10 @@ import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import PermissionGate from '../shared/PermissionGate';
+import { istToday } from '../shared/schoolDates';
+
+// Current time in India as HH:MM.
+const istTimeNow = () => new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
 
 const MEALS = ['Breakfast', 'Lunch', 'Dinner'];
 
@@ -53,7 +57,7 @@ function HostelScreen() {
 
   async function loadAll() {
     setLoading(true);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = istToday();
 
     // Load hostel students
     const { data: students } = await supabase
@@ -213,7 +217,7 @@ function HostelScreen() {
 
   async function toggleMealAttendance(studentId) {
     const key      = `${studentId}_${meal}`;
-    const today    = new Date().toISOString().slice(0, 10);
+    const today    = istToday();
     const current  = isMealPresent(studentId);
     const newValue = !current;
 
@@ -253,8 +257,8 @@ function HostelScreen() {
     const { error } = await supabase.from('hostel_outings').insert({
       student_id:       newOuting.student_id,
       reason:           newOuting.reason.trim(),
-      out_date:         new Date().toISOString().slice(0, 10),
-      out_time:         new Date().toTimeString().slice(0, 5),
+      out_date:         istToday(),
+      out_time:         istTimeNow(),
       return_expected:  newOuting.return_expected,
       approved_by:      tenant.userRowId,
       status:           'out',
@@ -653,7 +657,7 @@ function HostelScreen() {
               <div>
                 <label htmlFor="outing-return-expected" style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', letterSpacing: '1.5px', textTransform: 'uppercase', marginBottom: 6, display: 'block' }}>Expected return *</label>
                 <input id="outing-return-expected" name="outing-return-expected" type="datetime-local" value={newOuting.return_expected}
-                  min={new Date().toISOString().slice(0, 16)}
+                  min={`${istToday()}T${istTimeNow()}`}
                   onChange={(e) => setNewOuting((o) => ({ ...o, return_expected: e.target.value }))}
                   style={S.input} />
               </div>

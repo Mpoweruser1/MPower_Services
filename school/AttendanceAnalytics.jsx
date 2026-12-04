@@ -22,6 +22,7 @@ import SchoolNav from '../shared/SchoolNav';
 import PrintHeader from '../shared/PrintHeader';
 import { exportToExcel } from '../shared/exportExcel';
 import BugReporter from '../shared/BugReporter';
+import { istToday, addDays, fetchAllPages, fetchAllIn } from '../shared/schoolDates';
 import { computeAttendanceStats } from '../shared/attendanceLogic';
 
 const WINDOW_DAYS = 90;
@@ -49,23 +50,24 @@ function AttendanceAnalyticsContent() {
 
   async function loadData() {
     setLoading(true);
-    const { data: studentRows } = await supabase
+    // Every active student, not just the first 1,000.
+    const studentRows = await fetchAllPages((from, to) => supabase
       .from('students').select('id, full_name, sid, class_id, classes(class_name, class_order)')
-      .eq('app_id', tenant.appId).eq('status', 'active');
-    setStudents(studentRows || []);
+      .eq('app_id', tenant.appId).eq('status', 'active').order('id').range(from, to));
+    setStudents(studentRows);
 
     const studentIds = (studentRows || []).map((s) => s.id);
     if (studentIds.length === 0) { setRecords([]); setLoading(false); return; }
 
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - WINDOW_DAYS);
+    const cutoff = addDays(istToday(), -WINDOW_DAYS);
 
-    const { data: recordRows } = await supabase
+    // A school keeps tens of thousands of attendance rows in this window: read them all, in groups of students.
+    const recordRows = await fetchAllIn(studentIds, (chunk, from, to) => supabase
       .from('attendance').select('student_id, date, status')
-      .in('student_id', studentIds)
-      .gte('date', cutoff.toISOString().slice(0, 10))
-      .order('date', { ascending: false });
-    setRecords(recordRows || []);
+      .in('student_id', chunk)
+      .gte('date', cutoff)
+      .order('date', { ascending: false }).order('id').range(from, to));
+    setRecords(recordRows);
 
     const { data: classRows } = await supabase.from('classes').select('id, class_name, class_order').eq('app_id', tenant.appId).order('class_order');
     setClasses(classRows || []);
@@ -142,12 +144,12 @@ function AttendanceAnalyticsContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `attendance_analytics_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `attendance_analytics_${istToday()}.csv`;
     a.click();
   }
 
   function exportExcelFile() {
-    exportToExcel(`attendance_analytics_${new Date().toISOString().slice(0, 10)}`, [
+    exportToExcel(`attendance_analytics_${istToday()}`, [
       { name: 'Attendance Analytics', headers: exportHeaders, rows: exportRows },
     ]);
   }

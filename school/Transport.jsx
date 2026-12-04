@@ -5,6 +5,7 @@ import { useTenant } from '../context/TenantContext';
 import { sanitize } from '../shared/useFormValidation';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -68,8 +69,6 @@ export default function Transport() {
   async function loadAll() {
     setLoading(true);
     setSubmitError('');
-    const today = new Date().toISOString().slice(0, 10);
-
     const [routesRes, maintenanceRes] = await Promise.allSettled([
       supabase.from('transport_routes')
         .select(`*, transport_stops(id, stop_name, pickup_time, stop_order)`)
@@ -203,8 +202,20 @@ export default function Transport() {
           .eq('route_id', routeId);
 
         if (transportStudents && transportStudents.length > 0) {
-          const today = new Date().toISOString().slice(0, 10);
-          const attendanceRows = transportStudents.map((ts) => ({
+          const today = istToday();
+          // Attendance a teacher has already marked today is left alone: only students with no mark yet are set to absent.
+          const { data: alreadyMarked, error: markedErr } = await supabase
+            .from('attendance').select('student_id')
+            .eq('date', today)
+            .in('student_id', transportStudents.map((ts) => ts.student_id));
+          if (markedErr) {
+            console.error('Checking today\'s attendance failed:', markedErr);
+            alert(`Could not check today's attendance: ${markedErr.message || 'please try again.'} Nobody was marked absent and no parent alerts were sent.`);
+            return;
+          }
+          const markedIds = new Set((alreadyMarked || []).map((a) => a.student_id));
+          const toMark = transportStudents.filter((ts) => !markedIds.has(ts.student_id));
+          const attendanceRows = toMark.map((ts) => ({
             student_id: ts.student_id,
             date:       today,
             status:     'A',
@@ -215,7 +226,7 @@ export default function Transport() {
           // Previously unchecked — if this failed, parents still got a
           // WhatsApp saying their child was marked absent, for
           // attendance that was never actually recorded.
-          const { error: attErr } = await supabase.from('attendance').upsert(attendanceRows, {
+          const { error: attErr } = attendanceRows.length === 0 ? { error: null } : await supabase.from('attendance').upsert(attendanceRows, {
             onConflict: 'student_id,date',
           });
           if (attErr) {
@@ -224,14 +235,26 @@ export default function Transport() {
             return;
           }
 
-          // WhatsApp alert to parents
-          await supabase.functions.invoke('send-whatsapp', {
-            body: {
-              type:       'bus_not_running',
-              studentIds: transportStudents.map((ts) => ts.student_id),
-              routeNo:    route.route_no,
-            },
-          });
+          // WhatsApp alert to the parents of the students who were just marked absent
+          if (toMark.length > 0) {
+            // The function answers 200 even when nothing was sent, so what really happened is read from its reply.
+            const { data: waData, error: waErr } = await supabase.functions.invoke('send-whatsapp', {
+              body: {
+                type:       'bus_not_running',
+                studentIds: toMark.map((ts) => ts.student_id),
+                routeNo:    route.route_no,
+              },
+            });
+            if (waErr || waData?.skipped || !(waData?.sent > 0)) {
+              console.error('Bus-not-running WhatsApp was not sent:', waErr || waData);
+              const reason = waData?.skipped ? 'no approved WhatsApp template exists for this alert yet'
+                : waErr ? 'the WhatsApp service returned an error'
+                : 'no parent had a number that could be reached';
+              alert(`${toMark.length} student${toMark.length === 1 ? '' : 's'} marked absent, but parents were NOT notified: ${reason}. Please inform them another way.`);
+            } else if (waData.sent < toMark.length) {
+              setMessage(`Parents of ${waData.sent} of ${toMark.length} students were notified; the others have no reachable number or have opted out.`);
+            }
+          }
         }
       }
     }

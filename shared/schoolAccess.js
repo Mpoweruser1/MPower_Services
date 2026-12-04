@@ -21,7 +21,7 @@ export const SCHOOL_SCREEN_MODULE = {
   '/school/transport':             'transport',
   '/school/hostel':                'hostel',
   '/school/activities':            'activities',
-  '/school/activity-finance':      'activities',
+  '/school/activity-finance':      'activity_finance',
   '/school/reports':               'analytics',
   '/school/academic-analytics':    'analytics',
   '/school/attendance-analytics':  'analytics',

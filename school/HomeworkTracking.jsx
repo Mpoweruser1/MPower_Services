@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday } from '../shared/schoolDates';
 
 const COMMON_SUBJECTS = ['Telugu', 'English', 'Hindi', 'Maths', 'Science', 'Social Studies'];
 
@@ -28,7 +29,7 @@ export default function HomeworkTracking() {
   const [message, setMessage]   = useState('');
 
   const [form, setForm] = useState({
-    subject: COMMON_SUBJECTS[0], homework_date: new Date().toISOString().slice(0, 10),
+    subject: COMMON_SUBJECTS[0], homework_date: istToday(),
     due_date: '', description: '',
   });
 

@@ -1,4 +1,5 @@
-// school/Attendance.jsx — FINAL
+// school/Attendance.jsx — UPDATED (teachers can mark attendance for today only; dates are Indian dates)
+// Needs attendance_teacher_today_only.sql for the matching rule in the database.
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
@@ -6,6 +7,7 @@ import PrintHeader from '../shared/PrintHeader';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import { logActivity } from '../shared/logActivity';
+import { istToday } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -30,7 +32,11 @@ export default function Attendance() {
   const [sections, setSections]         = useState([]);
   const [students, setStudents]         = useState([]);
   const [attendance, setAttendance]     = useState({});
-  const [attendanceDate, setAttendanceDate] = useState(new Date().toISOString().slice(0, 10));
+  // Today's Indian date (the browser's UTC date is still yesterday between 00:00 and 05:30 IST).
+  const [attendanceDate, setAttendanceDate] = useState(istToday());
+  // A teacher can mark attendance for today only; the database enforces the same rule.
+  // The principal (and anyone else) can open any date.
+  const teacherTodayOnly = tenant?.role === 'teacher';
   const [loading, setLoading]           = useState(false);
   const [saving, setSaving]             = useState(false);
   const [saved, setSaved]               = useState(false);
@@ -123,6 +129,12 @@ export default function Attendance() {
   }
 
   async function saveAttendance() {
+    // The page may have been left open past midnight: a teacher's date goes back to today, nothing is saved.
+    if (teacherTodayOnly && attendanceDate !== istToday()) {
+      setAttendanceDate(istToday());
+      alert("The date has changed. Attendance has been reloaded for today — please check it and save again.");
+      return;
+    }
     setSaving(true);
     const rows = students.map((s) => ({
       student_id: s.id,
@@ -213,8 +225,16 @@ export default function Attendance() {
             </div>
             <div>
               <label htmlFor="attendance-date" style={S.label}>Date</label>
-              <input id="attendance-date" name="attendance-date" type="date" value={attendanceDate} onChange={(e) => setAttendanceDate(e.target.value)}
-                style={{ ...S.select, width: '100%', boxSizing: 'border-box' }} />
+              <input id="attendance-date" name="attendance-date" type="date" value={attendanceDate}
+                min={teacherTodayOnly ? istToday() : undefined} max={teacherTodayOnly ? istToday() : undefined}
+                disabled={teacherTodayOnly}
+                onChange={(e) => setAttendanceDate(e.target.value)}
+                style={{ ...S.select, width: '100%', boxSizing: 'border-box', ...(teacherTodayOnly ? { opacity: 0.6, cursor: 'not-allowed' } : {}) }} />
+              {teacherTodayOnly && (
+                <p style={{ margin: '6px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>
+                  Teachers can mark attendance for today only. Ask the principal to correct an earlier date.
+                </p>
+              )}
             </div>
           </div>
         </div>

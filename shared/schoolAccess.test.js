@@ -15,7 +15,7 @@ describe('moduleForPath', () => {
   it('only uses permission modules that exist for School', () => {
     const known = new Set(['admission', 'analytics', 'attendance', 'business_details', 'certificates', 'fee_collection',
       'homework', 'hostel', 'manage_fee_structure', 'manage_staff', 'marks_entry', 'promote_students', 'ptm',
-      'timetable', 'transport', 'school_setup', 'student_lookup', 'activities', 'birthdays']);
+      'timetable', 'transport', 'school_setup', 'student_lookup', 'activities', 'birthdays', 'activity_finance']);
     Object.values(SCHOOL_SCREEN_MODULE).filter(Boolean).forEach((m) => expect(known.has(m)).toBe(true));
   });
 });

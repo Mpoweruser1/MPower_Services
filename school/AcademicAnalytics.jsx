@@ -14,6 +14,7 @@ import SchoolNav from '../shared/SchoolNav';
 import PrintHeader from '../shared/PrintHeader';
 import { exportToExcel } from '../shared/exportExcel';
 import BugReporter from '../shared/BugReporter';
+import { istToday, fetchAllPages, fetchAllIn } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -37,10 +38,11 @@ function AcademicAnalyticsContent() {
 
   async function loadData() {
     setLoading(true);
-    const { data: studentRows } = await supabase
+    // Every active student, not just the first 1,000.
+    const studentRows = await fetchAllPages((from, to) => supabase
       .from('students').select('id, full_name, sid, class_id, classes(class_name, class_order)')
-      .eq('app_id', tenant.appId).eq('status', 'active');
-    setStudents(studentRows || []);
+      .eq('app_id', tenant.appId).eq('status', 'active').order('id').range(from, to));
+    setStudents(studentRows);
 
     const { data: examRows } = await supabase
       .from('exams').select('id, exam_name, class_id, start_date')
@@ -50,10 +52,11 @@ function AcademicAnalyticsContent() {
     const studentIds = (studentRows || []).map((s) => s.id);
     if (studentIds.length === 0) { setMarks([]); setLoading(false); return; }
 
-    const { data: markRows } = await supabase
+    // Every mark row, in groups of students so the request stays short and no rows are cut off at 1,000.
+    const markRows = await fetchAllIn(studentIds, (chunk, from, to) => supabase
       .from('marks').select('student_id, exam_id, subject_id, percentage, pass_fail, subjects(subject_name)')
-      .in('student_id', studentIds);
-    setMarks(markRows || []);
+      .in('student_id', chunk).order('id').range(from, to));
+    setMarks(markRows);
 
     const { data: classRows } = await supabase.from('classes').select('id, class_name, class_order').eq('app_id', tenant.appId).order('class_order');
     setClasses(classRows || []);
@@ -162,12 +165,12 @@ function AcademicAnalyticsContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `academic_analytics_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `academic_analytics_${istToday()}.csv`;
     a.click();
   }
 
   function exportExcelFile() {
-    exportToExcel(`academic_analytics_${new Date().toISOString().slice(0, 10)}`, [
+    exportToExcel(`academic_analytics_${istToday()}`, [
       { name: 'Academic Analytics', headers: exportHeaders, rows: exportRows },
     ]);
   }

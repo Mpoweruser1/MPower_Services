@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday } from '../shared/schoolDates';
 
 const HOLIDAY_TYPES = [
   { value: 'general', label: 'General' },
@@ -36,7 +37,7 @@ export default function HolidayManagement() {
     const { data } = await supabase
       .from('school_holidays').select('id, holiday_date, holiday_name, holiday_type')
       .eq('app_id', tenant.appId)
-      .gte('holiday_date', new Date().toISOString().slice(0, 10))
+      .gte('holiday_date', istToday())
       .order('holiday_date');
     setHolidays(data || []);
     setLoading(false);
