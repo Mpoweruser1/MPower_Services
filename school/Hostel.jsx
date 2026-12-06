@@ -295,27 +295,43 @@ function HostelScreen() {
 
     if (error) { setMedicalError('Failed to log incident.'); setSaving(false); return; }
 
-    // WhatsApp to parent
-    await supabase.functions.invoke('send-whatsapp', {
-      body: {
-        type:       'hostel_medical_alert',
-        studentId:  newMedical.student_id,
-        issue:      newMedical.issue,
-        actionTaken: newMedical.action_taken,
-      },
-    });
+    // WhatsApp to parent. invoke() does not throw when the message fails and the function answers 200 even
+    // when nothing was sent, so only "sent > 0" counts as the parent being told.
+    let problem = '';
+    try {
+      const { data, error: waErr } = await supabase.functions.invoke('send-whatsapp', {
+        body: {
+          type:       'hostel_medical_alert',
+          studentId:  newMedical.student_id,
+          studentIds: [newMedical.student_id],
+          issue:      newMedical.issue,
+          actionTaken: newMedical.action_taken,
+        },
+      });
+      if (waErr) {
+        console.error('Medical alert could not be sent:', waErr);
+        problem = 'the WhatsApp service returned an error';
+      } else if (data?.skipped) {
+        problem = 'no approved WhatsApp template exists for medical alerts yet';
+      } else if (!(data?.sent > 0)) {
+        problem = data?.opted_out > 0 ? 'the parent has opted out of messages'
+          : data?.no_phone > 0 ? 'there is no phone number for the parent'
+          : 'the message could not be delivered';
+      }
+    } catch (err) {
+      console.error('Medical alert failed:', err);
+      problem = 'something went wrong';
+    }
 
-    // Update by this specific row's id — order()/limit() are not valid
-    // on an UPDATE request, so the previous version silently marked
-    // notified_parent on every past incident for this student, not
-    // just this one.
-    const { error: notifyErr } = await supabase.from('hostel_medical_log')
-      .update({ notified_parent: true })
-      .eq('id', inserted.id);
-    // Non-blocking: the incident itself is already saved and the
-    // parent message already sent — but a failed flag update would
-    // make it look like the parent was never told.
-    if (notifyErr) console.error('Updating notified_parent flag failed:', notifyErr);
+    if (!problem) {
+      // Update by this specific row's id — only this incident is marked as notified.
+      const { error: notifyErr } = await supabase.from('hostel_medical_log')
+        .update({ notified_parent: true })
+        .eq('id', inserted.id);
+      if (notifyErr) console.error('Updating notified_parent flag failed:', notifyErr);
+    } else {
+      alert(`Incident saved, but the parent was NOT notified: ${problem}.\nPlease contact the parent directly.`);
+    }
 
     setNewMedical({ student_id: '', issue: '', action_taken: '' });
     setShowAddMedical(false);
@@ -474,6 +490,9 @@ function HostelScreen() {
                     <div key={m.id} style={S.card}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
                         <p style={{ margin: 0, fontSize: 14, fontWeight: 600, color: '#fff' }}>{m.students?.full_name} — {m.issue}</p>
+                        {!m.notified_parent && (
+                          <span style={{ fontSize: 12, color: '#E8A020', flexShrink: 0 }}>Parent not notified</span>
+                        )}
                         {m.notified_parent && (
                           <span style={{ fontSize: 12, color: '#6AAA90', flexShrink: 0 }}>✓ Parent notified</span>
                         )}
@@ -708,7 +727,7 @@ function HostelScreen() {
             </div>
 
             <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', marginTop: 10 }}>
-              Parent will be notified via WhatsApp automatically on save.
+              The parent is sent a WhatsApp message on save when this is available. If it cannot be sent you will be told, so you can call the parent.
             </p>
 
             <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
@@ -718,7 +737,7 @@ function HostelScreen() {
               </button>
               <button onClick={addMedical} disabled={saving}
                 style={{ flex: 2, padding: 11, background: saving ? 'rgba(255,255,255,0.08)' : '#E05A5A', color: saving ? 'rgba(255,255,255,0.3)' : '#fff', border: 'none', borderRadius: 8, fontSize: 13, fontWeight: 600, cursor: saving ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
-                {saving ? 'Saving...' : 'Log incident & notify parent →'}
+                {saving ? 'Saving...' : 'Log incident →'}
               </button>
             </div>
           </div>

@@ -176,11 +176,12 @@ export default function ManageClasses() {
     const { count } = await supabase
       .from('students')
       .select('id', { count: 'exact', head: true })
-      .eq('class_id', id)
-      .eq('status', 'active');
+      .eq('class_id', id);
 
+    // Students of every status count (including those who left with a TC or passed
+    // out): their records still point to this class.
     if (count && count > 0) {
-      showError(`Cannot delete "${name}" — ${count} active student${count > 1 ? 's are' : ' is'} in this class.`);
+      showError(`Cannot delete "${name}" — ${count} student${count > 1 ? 's' : ''} (current or past) ${count > 1 ? 'are' : 'is'} linked to this class.`);
       return;
     }
 
@@ -189,7 +190,9 @@ export default function ManageClasses() {
     const { error: delErr } = await supabase.from('classes').delete().eq('id', id);
     if (delErr) {
       console.error('Delete failed:', delErr);
-      alert(`Could not delete: ${delErr.message || 'please try again.'}`);
+      alert(delErr.code === '23503'
+        ? `Cannot delete "${name}" — it is still used by students, exams or fee records.`
+        : `Could not delete: ${delErr.message || 'please try again.'}`);
       return;
     }
     loadClasses();
@@ -203,18 +206,19 @@ export default function ManageClasses() {
       .from('students')
       .select('id', { count: 'exact', head: true })
       .eq('app_id', tenant.appId)
-      .eq('status', 'active')
       .not('class_id', 'is', null);
 
     if (count && count > 0) {
-      showError(`Cannot clear — ${count} students are assigned to classes.`);
+      showError(`Cannot clear — ${count} student${count > 1 ? 's (current or past) are' : ' (current or past) is'} linked to classes.`);
       return;
     }
 
     const { error: bulkErr } = await supabase.from('classes').delete().eq('app_id', tenant.appId);
     if (bulkErr) {
       console.error('Bulk class delete failed:', bulkErr);
-      alert(`Could not delete classes: ${bulkErr.message || 'please try again.'}`);
+      alert(bulkErr.code === '23503'
+        ? 'Cannot clear — some classes are still used by students, exams or fee records.'
+        : `Could not delete classes: ${bulkErr.message || 'please try again.'}`);
       return;
     }
     loadClasses();

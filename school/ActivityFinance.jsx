@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
+import { useSchoolAccess } from '../shared/SchoolAccessContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 
@@ -15,6 +16,10 @@ const S = {
 
 export default function ActivityFinance() {
   const { tenant } = useTenant();
+  // The budget form is hidden for roles without create + edit on activity money; the database
+  // enforces the same rule (A1). Outside the access provider it stays visible.
+  const access = useSchoolAccess();
+  const canSetBudget = !access || (access.can('activity_finance', 'can_create') && access.can('activity_finance', 'can_edit'));
   const [activities, setActivities] = useState([]);
   const [budgets, setBudgets] = useState({});
   const [payments, setPayments] = useState({});
@@ -111,7 +116,11 @@ export default function ActivityFinance() {
                 {!budget ? (
                   isExpanded && (
                     <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                      <BudgetSetupForm onSubmit={(fee, count) => setupBudget(a, fee, count)} />
+                      {canSetBudget ? (
+                        <BudgetSetupForm onSubmit={(fee, count) => setupBudget(a, fee, count)} />
+                      ) : (
+                        <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.4)', margin: 0 }}>No budget set up yet. You do not have permission to set one.</p>
+                      )}
                     </div>
                   )
                 ) : (

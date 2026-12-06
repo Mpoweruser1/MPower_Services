@@ -41,6 +41,13 @@ export async function recordPrintAudit({
   };
 }
 
+// The address the person is actually using (the live site), not a fixed domain: the old text
+// pointed at a domain that is not this site, and nothing answered there.
+function verifyHost() {
+  if (typeof window !== 'undefined' && window.location?.host) return window.location.host;
+  return 'mpowerind.in';
+}
+
 function buildStampText({ printedByName, printTime, module, reportId, recordCount, verifyToken, isDemoData }) {
   const lines = [
     '─────────────────────────────────────────',
@@ -51,7 +58,7 @@ function buildStampText({ printedByName, printTime, module, reportId, recordCoun
     `MODULE      : ${module}`,
     `REPORT ID   : ${reportId}`,
     `RECORDS     : ${recordCount}`,
-    `VERIFY AT   : mpowerapp.in/verify?token=${verifyToken}`,
+    `VERIFY AT   : ${verifyHost()}/verify?token=${verifyToken}`,
     '─────────────────────────────────────────',
   ];
   return lines.join('\n');

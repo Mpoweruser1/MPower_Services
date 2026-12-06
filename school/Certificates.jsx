@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import { istToday, tenantAcademicYear } from '../shared/schoolDates';
 
 const CERT_TYPES = [
   { code: 'bonafide',  label: 'Bonafide Certificate',  labelTe: 'నిజమైన ధృవపత్రం' },
@@ -20,12 +21,13 @@ const S = {
   label: { fontSize: 12, color: 'rgba(255,255,255,0.6)', letterSpacing: '1.5px', textTransform: 'uppercase', marginBottom: 6, display: 'block' },
 };
 
-function certBody(type, student, orgName) {
+function certBody(type, student, orgName, startYear) {
   const name    = student.full_name;
   const cls     = student.classes?.class_name || '—';
   const section = student.section || '';
   const dob     = student.dob ? new Date(student.dob).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : '—';
-  const year    = new Date().getFullYear();
+  // The school year as the school itself defines it (not the calendar year).
+  const year    = startYear;
 
   switch (type) {
     case 'bonafide':
@@ -89,13 +91,11 @@ export default function Certificates() {
     const certNo = 'pending';
 
     // Real columns are id, student_id, cert_type, cert_no, issue_date
-    // (a date, NOT NULL — was never set before, sent as issued_at
-    // instead), issued_by, created_at. There is no app_id column and
-    // no column at all to store body_text — unlike
-    // transfer_certificates, this table has no jsonb catch-all
-    // either. The generated wording is kept client-side only; see
-    // bodyTextForDisplay below.
-    const bodyTextForDisplay = certBody(certType, student, tenant.orgName);
+    // (a date, NOT NULL), issued_by, created_at, and body_text (added in
+    // Round E5). The exact wording printed is now saved with the
+    // certificate, so a later reprint or check shows what was issued and
+    // not wording rebuilt from today's student record.
+    const bodyTextForDisplay = certBody(certType, student, tenant.orgName, tenantAcademicYear(tenant).startYear);
 
     const { data: cert, error: certErr } = await supabase
       .from('certificates')
@@ -103,8 +103,9 @@ export default function Certificates() {
         student_id:  student.id,
         cert_type:   certType,
         cert_no:     certNo,
-        issue_date:  new Date().toISOString().slice(0, 10),
+        issue_date:  istToday(),
         issued_by:   tenant.userRowId,
+        body_text:   bodyTextForDisplay,
       })
       .select()
       .single();
@@ -119,7 +120,7 @@ export default function Certificates() {
     setIssuedCert({
       ...cert,
       student,
-      body_text: bodyTextForDisplay,
+      body_text: cert.body_text || bodyTextForDisplay,
       certTypeLabel: CERT_TYPES.find((c) => c.code === certType)?.label,
       orgName: tenant.orgName,
       principalName: tenant.fullName,
@@ -211,7 +212,7 @@ export default function Certificates() {
               <div style={{ ...S.card, background: '#111113' }}>
                 <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', letterSpacing: '1.5px', textTransform: 'uppercase', marginBottom: 10 }}>Preview</p>
                 <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', lineHeight: 1.8 }}>
-                  {certBody(certType, student, tenant?.orgName || 'This School')}
+                  {certBody(certType, student, tenant?.orgName || 'This School', tenantAcademicYear(tenant).startYear)}
                 </p>
               </div>
             )}
@@ -285,7 +286,7 @@ export default function Certificates() {
               </div>
 
               <div style={{ marginTop: 20, padding: '6px 10px', background: '#f5f5f5', borderRadius: 4, fontSize: 12, color: '#888', fontFamily: 'monospace' }}>
-                Cert No: {issuedCert.cert_no} · Issued: {new Date(issuedCert.issue_date).toLocaleString('en-IN')} · Powered by MPower
+                Cert No: {issuedCert.cert_no} · Issued: {new Date(issuedCert.issue_date).toLocaleDateString('en-IN')}
               </div>
             </div>
           </div>

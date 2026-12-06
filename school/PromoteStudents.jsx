@@ -17,6 +17,7 @@ import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import { isFailLike, computeDecision, nextAcademicYear } from '../shared/promotionLogic';
+import { fetchAllPages, fetchAllIn } from '../shared/schoolDates';
 
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
@@ -67,9 +68,12 @@ export default function PromoteStudents() {
   }, [step, tenant?.appId]);
 
   async function loadAcademicYears() {
-    const { data } = await supabase
-      .from('exams').select('academic_year')
-      .eq('app_id', tenant.appId);
+    let data;
+    try {
+      data = await fetchAllPages((from, to) => supabase
+        .from('exams').select('academic_year')
+        .eq('app_id', tenant.appId).order('id').range(from, to));
+    } catch (e) { console.error('Loading exam years failed:', e); setError(e.message || 'Could not load exams.'); return; }
     const years = [...new Set((data || []).map((e) => e.academic_year).filter(Boolean))].sort().reverse();
     setAcademicYears(years);
     if (years.length > 0) {
@@ -79,10 +83,13 @@ export default function PromoteStudents() {
   }
 
   async function loadExamTypes() {
-    const { data } = await supabase
-      .from('exams').select('exam_type')
-      .eq('app_id', tenant.appId)
-      .eq('academic_year', selectedYear);
+    let data;
+    try {
+      data = await fetchAllPages((from, to) => supabase
+        .from('exams').select('exam_type')
+        .eq('app_id', tenant.appId)
+        .eq('academic_year', selectedYear).order('id').range(from, to));
+    } catch (e) { console.error('Loading exam types failed:', e); setError(e.message || 'Could not load exams.'); return; }
     const types = [...new Set((data || []).map((e) => e.exam_type).filter(Boolean))];
     setExamTypes(types);
     if (types.length > 0) setSelectedExamType(types[0]);
@@ -102,18 +109,30 @@ export default function PromoteStudents() {
     setClasses(classRows || []);
     const highestOrder = Math.max(...(classRows || []).map((c) => c.class_order), 0);
 
-    const { data: studentRows } = await supabase
-      .from('students').select('id, full_name, sid, class_id, section, status')
-      .eq('app_id', tenant.appId).eq('status', 'active');
-
-    const { data: examRows } = await supabase
-      .from('exams').select('id, class_id')
-      .eq('app_id', tenant.appId).eq('academic_year', selectedYear).eq('exam_type', selectedExamType);
-    const examIds = (examRows || []).map((e) => e.id);
-
-    const { data: markRows } = examIds.length
-      ? await supabase.from('marks').select('student_id, percentage, pass_fail').in('exam_id', examIds)
-      : { data: [] };
+    // The database returns at most 1,000 rows per request, so students and marks
+    // are read page by page (marks in groups of exams). Without this a school with
+    // more than 1,000 students would be promoted from a partial list.
+    let studentRows, examRows, markRows;
+    try {
+      studentRows = await fetchAllPages((from, to) => supabase
+        .from('students').select('id, full_name, sid, class_id, section, status')
+        .eq('app_id', tenant.appId).eq('status', 'active').order('id').range(from, to));
+      examRows = await fetchAllPages((from, to) => supabase
+        .from('exams').select('id, class_id')
+        .eq('app_id', tenant.appId).eq('academic_year', selectedYear).eq('exam_type', selectedExamType)
+        .order('id').range(from, to));
+      const examIds = (examRows || []).map((e) => e.id);
+      markRows = examIds.length
+        ? await fetchAllIn(examIds, (chunk, from, to) => supabase
+            .from('marks').select('student_id, percentage, pass_fail')
+            .in('exam_id', chunk).order('id').range(from, to))
+        : [];
+    } catch (e) {
+      console.error('Loading promotion data failed:', e);
+      setError(e.message || 'Could not load students and marks. Please try again.');
+      setLoading(false);
+      return;
+    }
 
     const marksByStudent = {};
     (markRows || []).forEach((m) => {
@@ -163,84 +182,37 @@ export default function PromoteStudents() {
     if (!isPrincipal) return;
     if (!window.confirm(`Promote ${students.filter((s) => s.decision === 'promoted').length} students, retain ${students.filter((s) => s.decision === 'retained').length}, graduate ${students.filter((s) => s.decision === 'graduated').length}? This can be undone afterward if needed.`)) return;
 
-    setExecuting(true);
-    setError('');
-
-    const { data: batch, error: batchErr } = await supabase
-      .from('promotion_batches')
-      .insert({
-        app_id: tenant.appId,
-        from_academic_year: selectedYear,
-        to_academic_year: toYear,
-        executed_by: tenant.userRowId,
-      })
-      .select()
-      .single();
-
-    if (batchErr) {
-      console.error('Promotion batch creation failed:', batchErr);
-      setError(batchErr.message || 'Failed to create promotion batch. Please try again.');
-      setExecuting(false);
+    // A student marked "Promote" needs a next class to go to.
+    const noNext = students.filter((r) => r.decision === 'promoted' && !r.nextClass?.id);
+    if (noNext.length > 0) {
+      setError(`${noNext.length} student(s) marked Promote have no next class set up (${noNext.slice(0, 5).map((r) => r.student.full_name).join(', ')}${noNext.length > 5 ? ', …' : ''}). Change their decision or add the next class under Manage Classes.`);
       return;
     }
 
-    // Previously, nothing in this loop checked for errors at all — a
-    // failed update would leave promotion_records saying a student
-    // was promoted while their actual class_id never changed, with no
-    // way to tell afterward. Now every write is checked, and any
-    // failure is collected so the person running this sees exactly
-    // which students (if any) didn't go through, instead of a blanket
-    // "done" that may not be true.
-    const failures = [];
-    for (const row of students) {
-      const toClassId = row.decision === 'promoted' ? row.nextClass?.id : null;
-      const toSection = row.decision === 'promoted' ? row.student.section : null;
+    setExecuting(true);
+    setError('');
 
-      const { error: recErr } = await supabase.from('promotion_records').insert({
-        batch_id: batch.id,
-        student_id: row.student.id,
-        from_class_id: row.currentClass?.id || null,
-        from_section: row.student.section,
-        from_status: row.student.status,
-        to_class_id: toClassId,
-        to_section: toSection,
-        decision: row.decision,
-        avg_percentage: row.avgPct,
-        reason: row.reason || null,
-      });
-
-      if (recErr) {
-        console.error(`Promotion record failed for ${row.student.full_name}:`, recErr);
-        failures.push(`${row.student.full_name} (record not logged: ${recErr.message})`);
-        continue; // don't attempt the student update if the record itself failed
-      }
-
-      if (row.decision === 'promoted' && toClassId) {
-        const { error: updErr } = await supabase.from('students').update({ class_id: toClassId }).eq('id', row.student.id);
-        if (updErr) {
-          console.error(`Class update failed for ${row.student.full_name}:`, updErr);
-          failures.push(`${row.student.full_name} (class not updated: ${updErr.message})`);
-        }
-      } else if (row.decision === 'graduated') {
-        // Confirmed real constraint: students_status_check only
-        // allows 'passed_out', not 'graduated'. This has been
-        // silently failing every single promotion batch for every
-        // student in the highest class — the entire graduation step
-        // never actually worked. 'graduated' stays as the internal
-        // decision label (matches promotionLogic.js and the UI's
-        // "Graduate" wording) — only the actual database value changes.
-        const { error: updErr } = await supabase.from('students').update({ status: 'passed_out' }).eq('id', row.student.id);
-        if (updErr) {
-          console.error(`Graduation update failed for ${row.student.full_name}:`, updErr);
-          failures.push(`${row.student.full_name} (status not updated: ${updErr.message})`);
-        }
-      }
-      // 'retained' students: no data change, just the logged record above
-    }
+    // One database step does the whole batch: it records every student's decision,
+    // moves the class or marks the student passed out, and keeps the history. If
+    // anything fails, nothing at all is changed.
+    const rows = students.map((r) => ({
+      student_id:     r.student.id,
+      decision:       r.decision,
+      to_class_id:    r.decision === 'promoted' ? r.nextClass.id : null,
+      avg_percentage: r.avgPct,
+      reason:         r.reason || null,
+    }));
+    const { error: execErr } = await supabase.rpc('execute_promotion', {
+      p_from_year: selectedYear,
+      p_to_year:   toYear,
+      p_rows:      rows,
+    });
 
     setExecuting(false);
-    if (failures.length > 0) {
-      setError(`Promotion completed with ${failures.length} problem(s) — review before treating this batch as fully done:\n${failures.join('\n')}`);
+    if (execErr) {
+      console.error('Promotion failed:', execErr);
+      setError(`Promotion was not done, and nothing was changed: ${execErr.message || 'please try again.'}`);
+      return;
     }
     setStep('history');
   }
@@ -251,10 +223,14 @@ export default function PromoteStudents() {
       .eq('app_id', tenant.appId)
       .order('executed_at', { ascending: false });
 
+    // Counted in the database per decision (a large batch passes 1,000 rows).
     const withCounts = await Promise.all((batchRows || []).map(async (b) => {
-      const { data: records } = await supabase.from('promotion_records').select('decision').eq('batch_id', b.id);
       const counts = { promoted: 0, retained: 0, graduated: 0 };
-      (records || []).forEach((r) => { counts[r.decision] = (counts[r.decision] || 0) + 1; });
+      await Promise.all(Object.keys(counts).map(async (d) => {
+        const { count } = await supabase.from('promotion_records')
+          .select('id', { count: 'exact', head: true }).eq('batch_id', b.id).eq('decision', d);
+        counts[d] = count || 0;
+      }));
       return { ...b, counts };
     }));
 
@@ -266,37 +242,15 @@ export default function PromoteStudents() {
     if (!window.confirm('Undo this promotion batch? Every student in it will be restored to their previous class and status.')) return;
 
     setError('');
-    const { data: records } = await supabase.from('promotion_records').select('*').eq('batch_id', batchId);
-
-    // Same missing-error-check issue as the promotion loop above — a
-    // failed restore would previously leave a student on their
-    // promoted class/status while the batch itself gets marked
-    // "reverted", silently contradicting each other.
-    const failures = [];
-    for (const r of records || []) {
-      const { error: undoErr } = await supabase.from('students').update({
-        class_id: r.from_class_id,
-        status: r.from_status,
-      }).eq('id', r.student_id);
-      if (undoErr) {
-        console.error(`Undo failed for student ${r.student_id}:`, undoErr);
-        failures.push(`Student ID ${r.student_id}: ${undoErr.message}`);
-      }
-    }
-
-    const { error: batchUpdateErr } = await supabase.from('promotion_batches').update({
-      status: 'reverted',
-      reverted_by: tenant.userRowId,
-      reverted_at: new Date().toISOString(),
-    }).eq('id', batchId);
-
-    if (batchUpdateErr) {
-      console.error('Marking batch reverted failed:', batchUpdateErr);
-      failures.push(`Batch status update: ${batchUpdateErr.message}`);
-    }
-
-    if (failures.length > 0) {
-      setError(`Undo completed with ${failures.length} problem(s):\n${failures.join('\n')}`);
+    // One database step restores every student of the batch and marks it reverted.
+    // A student who has been changed since (for example given a TC) is left alone
+    // and reported, not overwritten.
+    const { data: res, error: undoErr } = await supabase.rpc('undo_promotion', { p_batch: batchId });
+    if (undoErr) {
+      console.error('Undo failed:', undoErr);
+      setError(`Undo was not done: ${undoErr.message || 'please try again.'}`);
+    } else if (res && Number(res.skipped) > 0) {
+      setError(`Undone: ${res.restored} student(s) restored. ${res.skipped} student(s) were left as they are because they were changed after this promotion (for example a TC was issued).`);
     }
 
     loadBatches();

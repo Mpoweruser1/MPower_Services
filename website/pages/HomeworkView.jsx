@@ -23,16 +23,12 @@ export default function HomeworkView() {
 
   async function load() {
     setLoading(true);
-    const { data: cls } = await supabase.from('classes').select('class_name').eq('id', classId).maybeSingle();
-    setClassName(cls?.class_name || '');
-
-    const { data } = await supabase
-      .from('homework_entries')
-      .select('subject, homework_date, due_date, description, section')
-      .eq('class_id', classId)
-      .order('homework_date', { ascending: false })
-      .limit(30);
-    setEntries(data || []);
+    // One narrow database function returns just this class's name and its latest
+    // homework; the homework table itself is no longer readable without a login.
+    const { data, error } = await supabase.rpc('homework_for_class', { p_class: classId });
+    if (error) console.error('Loading homework failed:', error);
+    setClassName(data?.class_name || '');
+    setEntries(Array.isArray(data?.entries) ? data.entries : []);
     setLoading(false);
   }
 

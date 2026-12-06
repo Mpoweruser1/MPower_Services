@@ -27,6 +27,8 @@ export default function ReportCard() {
   const [selectedStudent, setSelectedStudent] = useState('');
   const [academicYear, setAcademicYear] = useState('');
   const [years, setYears] = useState([]);
+  const [examOptions, setExamOptions] = useState([]);
+  const [selectedExam, setSelectedExam] = useState('');
   const [reportData, setReportData] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -37,6 +39,18 @@ export default function ReportCard() {
   useEffect(() => {
     if (selectedClass) loadStudents();
   }, [selectedClass]);
+
+  useEffect(() => {
+    if (tenant?.appId && selectedClass && academicYear) loadExamOptions();
+  }, [tenant?.appId, selectedClass, academicYear]);
+
+  async function loadExamOptions() {
+    const { data } = await supabase.from('exams').select('id, exam_name, locked, start_date')
+      .eq('app_id', tenant.appId).eq('academic_year', academicYear).eq('class_id', selectedClass)
+      .order('start_date', { ascending: false });
+    setExamOptions(data || []);
+    setSelectedExam(data?.length > 0 ? data[0].id : '');
+  }
 
   async function loadClasses() {
     const { data } = await supabase.from('classes').select('id, class_name').eq('app_id', tenant.appId).order('class_order');
@@ -65,12 +79,10 @@ export default function ReportCard() {
       .from('students').select('full_name, full_name_telugu, sid, dob, gender, classes(class_name)')
       .eq('id', selectedStudent).maybeSingle();
 
-    const { data: examList } = await supabase
-      .from('exams').select('id, exam_name, exam_type').eq('app_id', tenant.appId)
-      .eq('academic_year', academicYear).eq('class_id', selectedClass);
-    const examIds = (examList || []).map((e) => e.id);
-
-    if (examIds.length === 0) {
+    // One report card = one exam. (Subjects can have different maximum marks in different exams, so
+    // marks from several exams are not mixed into one total.)
+    const exam = examOptions.find((e) => e.id === selectedExam);
+    if (!exam) {
       setReportData({ student, subjects: [], noExams: true });
       setLoading(false);
       return;
@@ -78,7 +90,11 @@ export default function ReportCard() {
 
     const { data: markRows } = await supabase
       .from('marks').select('subject_id, theory_marks, internal_marks, total, percentage, grade, pass_fail, exam_id, subjects(subject_name)')
-      .eq('student_id', selectedStudent).in('exam_id', examIds);
+      .eq('student_id', selectedStudent).eq('exam_id', exam.id);
+    const { data: maxRows } = await supabase
+      .from('exam_subjects').select('subject_id, max_theory, max_internal').eq('exam_id', exam.id);
+    const maxBySubject = {};
+    (maxRows || []).forEach((r) => { maxBySubject[r.subject_id] = Number(r.max_theory) + Number(r.max_internal); });
 
     // Attendance percentage — confirmed a standard field on real
     // AP/Telangana report card models, genuinely missing before this.
@@ -94,16 +110,11 @@ export default function ReportCard() {
     const presentDays = (attendanceRows || []).filter((a) => a.status === 'P' || a.status === 'L').length;
     const attendancePct = totalDays > 0 ? Math.round((presentDays / totalDays) * 100) : null;
 
-    // Group by subject, keep the most recent exam's mark per subject
-    // (a student's report card shows their latest standing per subject
-    // this year, not a sum across multiple exam sittings).
-    const bySubject = {};
-    (markRows || []).forEach((m) => {
-      bySubject[m.subject_id] = m;
-    });
-    const subjectRows = Object.values(bySubject);
+    const subjectRows = (markRows || [])
+      .map((m) => ({ ...m, maxMarks: maxBySubject[m.subject_id] ?? 100 }))
+      .sort((a, b) => String(a.subjects?.subject_name || '').localeCompare(String(b.subjects?.subject_name || '')));
 
-    const totalMax = subjectRows.length * 100;
+    const totalMax = subjectRows.reduce((s, m) => s + m.maxMarks, 0);
     const totalObtained = subjectRows.reduce((s, m) => s + Number(m.total || 0), 0);
     const overallPct = totalMax > 0 ? Math.round((totalObtained / totalMax) * 100) : 0;
     // Confirmed real constraint on marks.pass_fail requires lowercase
@@ -113,7 +124,7 @@ export default function ReportCard() {
     // value. Both files now agree on the same real values.
     const overallResult = subjectRows.every((m) => m.pass_fail === 'pass') && subjectRows.length > 0 ? 'PASS' : 'FAIL';
 
-    setReportData({ student, subjects: subjectRows, totalObtained, totalMax, overallPct, overallResult, attendancePct, noExams: false });
+    setReportData({ student, subjects: subjectRows, totalObtained, totalMax, overallPct, overallResult, attendancePct, noExams: false, examName: exam.exam_name, examLocked: !!exam.locked });
     setLoading(false);
   }
 
@@ -155,7 +166,14 @@ export default function ReportCard() {
               {students.map((s) => <option key={s.id} value={s.id}>{s.full_name} · {s.sid}</option>)}
             </select>
           </div>
-          <button onClick={generate} disabled={loading || !academicYear}
+          <div style={{ marginBottom: 14 }}>
+            <label htmlFor="report-card-selected-exam" style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginBottom: 5, display: 'block' }}>Exam</label>
+            <select id="report-card-selected-exam" name="report-card-selected-exam" value={selectedExam} onChange={(e) => setSelectedExam(e.target.value)} style={S.select}>
+              {examOptions.length === 0 && <option value="">No exams for this class and year</option>}
+              {examOptions.map((e) => <option key={e.id} value={e.id}>{e.locked ? '🔒 ' : ''}{e.exam_name}</option>)}
+            </select>
+          </div>
+          <button onClick={generate} disabled={loading || !academicYear || !selectedExam}
             style={{ width: '100%', padding: 11, border: 'none', borderRadius: 8, background: loading ? 'rgba(255,255,255,0.08)' : '#E8A020', color: '#111113', fontWeight: 700, cursor: loading ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
             {loading ? 'Generating...' : 'Generate Report Card'}
           </button>
@@ -164,7 +182,12 @@ export default function ReportCard() {
         {reportData && (
           <div style={{ background: '#fff', color: '#111', borderRadius: 12, padding: 24, marginTop: 16 }}>
             <PrintHeader documentTitle="Report Card" />
-            <h2 style={{ textAlign: 'center', fontSize: 18, margin: '10px 0 20px' }}>Report Card — {academicYear}</h2>
+            <h2 style={{ textAlign: 'center', fontSize: 18, margin: '10px 0 20px' }}>Report Card — {reportData.examName ? `${reportData.examName} · ` : ''}{academicYear}</h2>
+            {reportData.examName && !reportData.examLocked && (
+              <p className="no-print" style={{ textAlign: 'center', fontSize: 12, color: '#a36b00', margin: '-10px 0 16px' }}>
+                This exam is not locked yet, so marks can still change. Lock it in Marks Entry before printing final report cards.
+              </p>
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 20, fontSize: 13 }}>
               <p><strong>Name:</strong> {reportData.student?.full_name}</p>
@@ -175,7 +198,7 @@ export default function ReportCard() {
             </div>
 
             {reportData.noExams ? (
-              <p style={{ textAlign: 'center', color: '#666' }}>No exams recorded for this class in {academicYear} yet.</p>
+              <p style={{ textAlign: 'center', color: '#666' }}>No exam selected for this class in {academicYear}.</p>
             ) : reportData.subjects.length === 0 ? (
               <p style={{ textAlign: 'center', color: '#666' }}>No marks entered for this student yet.</p>
             ) : (
@@ -187,6 +210,7 @@ export default function ReportCard() {
                       <td style={{ padding: '8px 4px', textAlign: 'center' }}>Theory</td>
                       <td style={{ padding: '8px 4px', textAlign: 'center' }}>Internal</td>
                       <td style={{ padding: '8px 4px', textAlign: 'center' }}>Total</td>
+                      <td style={{ padding: '8px 4px', textAlign: 'center' }}>Max</td>
                       <td style={{ padding: '8px 4px', textAlign: 'center' }}>Grade</td>
                     </tr>
                   </thead>
@@ -197,6 +221,7 @@ export default function ReportCard() {
                         <td style={{ padding: '8px 4px', textAlign: 'center' }}>{m.theory_marks}</td>
                         <td style={{ padding: '8px 4px', textAlign: 'center' }}>{m.internal_marks}</td>
                         <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 600 }}>{m.total}</td>
+                        <td style={{ padding: '8px 4px', textAlign: 'center' }}>{m.maxMarks}</td>
                         <td style={{ padding: '8px 4px', textAlign: 'center', fontWeight: 600 }}>{m.grade}</td>
                       </tr>
                     ))}

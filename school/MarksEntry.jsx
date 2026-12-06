@@ -9,6 +9,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
+import { useSchoolAccess } from '../shared/SchoolAccessContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import { istToday, tenantAcademicYear } from '../shared/schoolDates';
@@ -38,6 +39,13 @@ const S = {
 
 export default function MarksEntry() {
   const { tenant } = useTenant();
+  const access = useSchoolAccess();
+  // The database enforces all of this; these only hide buttons a user could not use anyway.
+  const canLock = !access || access.can('school_setup', 'can_edit');
+  const canSetMax = !access || (access.can('marks_entry', 'can_create') && access.can('marks_entry', 'can_edit'));
+  const [maxRow, setMaxRow] = useState(null);          // { max_theory, max_internal } or null = old rule (100 together)
+  const [hasMarks, setHasMarks] = useState(false);
+  const [maxForm, setMaxForm] = useState({ theory: '', internal: '' });
   const [exams, setExams] = useState([]);
   const [classes, setClasses] = useState([]);
   const [subjects, setSubjects] = useState([]);
@@ -62,10 +70,10 @@ export default function MarksEntry() {
     if (selectedExam && selectedSubject) loadStudentsAndMarks();
   }, [selectedExam, selectedSubject]);
 
-  async function loadExams() {
-    const { data } = await supabase.from('exams').select('id, exam_name, exam_type, academic_year, class_id, classes(class_name)').eq('app_id', tenant.appId).order('start_date', { ascending: false });
+  async function loadExams(keepSelection = false) {
+    const { data } = await supabase.from('exams').select('id, exam_name, exam_type, academic_year, class_id, locked, classes(class_name)').eq('app_id', tenant.appId).order('start_date', { ascending: false });
     setExams(data || []);
-    if (data?.length > 0) setSelectedExam(data[0].id);
+    if (data?.length > 0 && !(keepSelection && data.some((e) => e.id === selectedExam))) setSelectedExam(data[0].id);
   }
   async function loadClasses() {
     const { data } = await supabase.from('classes').select('id, class_name').eq('app_id', tenant.appId).order('class_order');
@@ -107,13 +115,69 @@ export default function MarksEntry() {
     (existingMarks || []).forEach((m) => { marksMap[m.student_id] = { theory: m.theory_marks ?? '', internal: m.internal_marks ?? '' }; });
     (studentData || []).forEach((s) => { if (!marksMap[s.id]) marksMap[s.id] = { theory: '', internal: '' }; });
     setMarks(marksMap);
+    setHasMarks((existingMarks || []).length > 0);
+
+    const { data: maxData } = await supabase
+      .from('exam_subjects').select('max_theory, max_internal')
+      .eq('exam_id', selectedExam).eq('subject_id', selectedSubject).maybeSingle();
+    setMaxRow(maxData || null);
+    setMaxForm({ theory: maxData ? String(maxData.max_theory) : '', internal: maxData ? String(maxData.max_internal) : '' });
   }
 
-  // Theory + internal is out of 100 (see the percentage below), so the two together can never go above 100.
+  // Maximum marks for this exam + subject. No row = the old rule: theory + internal together up to 100.
+  const maxTheory = maxRow ? Number(maxRow.max_theory) : null;
+  const maxInternal = maxRow ? Number(maxRow.max_internal) : null;
+  const totalMax = maxRow ? maxTheory + maxInternal : 100;
+  const currentExam = exams.find((e) => e.id === selectedExam);
+  const examLocked = !!currentExam?.locked;
+
+  async function saveMax() {
+    const t = Number(maxForm.theory);
+    const i = Number(maxForm.internal || 0);
+    if (maxForm.theory === '' || !(t >= 0) || !(i >= 0) || t + i <= 0 || t + i > 500) {
+      setMessage('Enter the maximum theory marks, and internal marks if any (total up to 500).');
+      return;
+    }
+    setSaving(true);
+    const { error } = await supabase.from('exam_subjects').upsert(
+      { app_id: tenant.appId, exam_id: selectedExam, subject_id: selectedSubject, max_theory: t, max_internal: i },
+      { onConflict: 'exam_id,subject_id' });
+    setSaving(false);
+    if (error) { console.error('Max marks save failed:', error); setMessage(error.message || 'Could not save the maximum marks.'); return; }
+    setMessage('✅ Maximum marks saved');
+    loadStudentsAndMarks();
+  }
+
+  async function clearMax() {
+    setSaving(true);
+    const { error } = await supabase.from('exam_subjects').delete().eq('exam_id', selectedExam).eq('subject_id', selectedSubject);
+    setSaving(false);
+    if (error) { console.error('Max marks reset failed:', error); setMessage(error.message || 'Could not reset the maximum marks.'); return; }
+    setMessage('✅ Back to the default: theory + internal up to 100');
+    loadStudentsAndMarks();
+  }
+
+  async function toggleLock() {
+    const lock = !examLocked;
+    const ok = window.confirm(lock
+      ? 'Lock this exam? Nobody can add or change its marks until the principal unlocks it.'
+      : 'Unlock this exam? Marks can be changed again, and the unlock is recorded.');
+    if (!ok) return;
+    setSaving(true);
+    const { error } = await supabase.rpc('set_exam_lock', { p_exam: selectedExam, p_lock: lock });
+    setSaving(false);
+    if (error) { console.error('Lock change failed:', error); setMessage(error.message || 'Could not change the lock.'); return; }
+    setMessage(lock ? '✅ Exam locked' : '✅ Exam unlocked');
+    loadExams(true);
+  }
+
+  // With a maximum set, each box is capped at its own maximum. Without one, theory + internal together stay within 100.
   function updateMark(studentId, field, value) {
     setMarks((m) => {
       const other = field === 'theory' ? 'internal' : 'theory';
-      const room = Math.max(0, 100 - Number(m[studentId]?.[other] || 0));
+      const room = maxRow
+        ? (field === 'theory' ? maxTheory : maxInternal)
+        : Math.max(0, 100 - Number(m[studentId]?.[other] || 0));
       let clean = value.replace(/[^0-9]/g, '').replace(/^0+(\d)/, '$1');
       if (clean !== '' && Number(clean) > room) clean = String(room);
       return { ...m, [studentId]: { ...m[studentId], [field]: clean } };
@@ -129,7 +193,7 @@ export default function MarksEntry() {
         const theory = Number(marks[s.id]?.theory || 0);
         const internal = Number(marks[s.id]?.internal || 0);
         const total = theory + internal;
-        const percentage = total; // out of 100 (theory+internal assumed to sum to 100)
+        const percentage = Math.round((total * 100 / totalMax) * 100) / 100; // out of this subject's maximum (the database recomputes it)
         const grade = gradeFor(percentage, tenant.boardType);
         // Confirmed real constraint: marks_pass_fail_check requires
         // lowercase 'pass'/'fail' — the previous capitalized
@@ -144,7 +208,7 @@ export default function MarksEntry() {
       });
 
     if (rows.length === 0) { setMessage('No marks entered yet.'); setSaving(false); return; }
-    if (rows.some((r) => r.total > 100)) { setMessage('Theory + internal marks cannot be more than 100 for a student.'); setSaving(false); return; }
+    if (rows.some((r) => r.total > totalMax)) { setMessage(`Marks cannot be more than ${totalMax} for a student.`); setSaving(false); return; }
 
     const { error } = await supabase.from('marks').upsert(rows, { onConflict: 'exam_id,subject_id,student_id' });
     setSaving(false);
@@ -171,7 +235,7 @@ export default function MarksEntry() {
             successful save. Now it detects failure wording and styles
             itself red instead. */}
         {message && (() => {
-          const isError = /fail|error|could not|unable|invalid/i.test(message);
+          const isError = /fail|error|could not|unable|invalid|locked|cannot|enter the maximum/i.test(message);
           const tone = isError
             ? { bg: 'rgba(224,90,90,0.08)', border: 'rgba(224,90,90,0.2)', text: '#E05A5A' }
             : { bg: 'rgba(106,170,144,0.08)', border: 'rgba(106,170,144,0.2)', text: '#6AAA90' };
@@ -233,7 +297,7 @@ export default function MarksEntry() {
               <div>
                 <label style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginBottom: 5, display: 'block' }}>Exam</label>
                 <select value={selectedExam} onChange={(e) => setSelectedExam(e.target.value)} style={S.select}>
-                  {exams.map((e) => <option key={e.id} value={e.id}>{e.exam_name} · {e.classes?.class_name}</option>)}
+                  {exams.map((e) => <option key={e.id} value={e.id}>{e.locked ? '🔒 ' : ''}{e.exam_name} · {e.classes?.class_name}</option>)}
                 </select>
               </div>
               <div>
@@ -244,15 +308,58 @@ export default function MarksEntry() {
               </div>
             </div>
 
+            <div style={{ ...S.card, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+              <p style={{ margin: 0, fontSize: 12, color: examLocked ? '#E8A020' : 'rgba(255,255,255,0.45)' }}>
+                {examLocked ? '🔒 This exam is locked. Marks cannot be changed.' : 'This exam is open for marks entry.'}
+              </p>
+              {canLock && (
+                <button onClick={toggleLock} disabled={saving}
+                  style={{ padding: '7px 14px', border: '1px solid rgba(255,255,255,0.15)', borderRadius: 7, background: 'transparent', color: 'rgba(255,255,255,0.7)', cursor: saving ? 'not-allowed' : 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
+                  {examLocked ? 'Unlock exam' : 'Lock exam'}
+                </button>
+              )}
+            </div>
+
+            <div style={S.card}>
+              <p style={{ margin: '0 0 8px', fontSize: 12, color: 'rgba(255,255,255,0.5)' }}>
+                {maxRow
+                  ? `Maximum marks: theory ${maxTheory} · internal ${maxInternal} · total ${totalMax}`
+                  : 'Maximum marks: 100 (theory + internal together). Set a maximum below if this exam is out of a different total.'}
+              </p>
+              {canSetMax && !examLocked && !hasMarks && (
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input value={maxForm.theory} onChange={(e) => setMaxForm((f) => ({ ...f, theory: e.target.value.replace(/[^0-9]/g, '') }))}
+                    placeholder="Theory max" style={{ ...S.input, width: 110 }} />
+                  <input value={maxForm.internal} onChange={(e) => setMaxForm((f) => ({ ...f, internal: e.target.value.replace(/[^0-9]/g, '') }))}
+                    placeholder="Internal max" style={{ ...S.input, width: 110 }} />
+                  <button onClick={saveMax} disabled={saving}
+                    style={{ padding: '8px 14px', border: 'none', borderRadius: 7, background: '#E8A020', color: '#111113', fontWeight: 700, cursor: saving ? 'not-allowed' : 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
+                    Set maximum
+                  </button>
+                  {maxRow && (
+                    <button onClick={clearMax} disabled={saving}
+                      style={{ padding: '8px 14px', border: '1px solid rgba(255,255,255,0.15)', borderRadius: 7, background: 'transparent', color: 'rgba(255,255,255,0.6)', cursor: saving ? 'not-allowed' : 'pointer', fontSize: 12, fontFamily: 'inherit' }}>
+                      Back to 100
+                    </button>
+                  )}
+                </div>
+              )}
+              {hasMarks && !examLocked && (
+                <p style={{ margin: '6px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.3)' }}>
+                  Marks are already entered for this subject, so its maximum can no longer be changed.
+                </p>
+              )}
+            </div>
+
             {students.length > 0 && (
               <div style={S.card}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                   <thead>
                     <tr style={{ color: 'rgba(255,255,255,0.4)' }}>
                       <td style={{ padding: '6px 4px' }}>Student</td>
-                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Theory</td>
-                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Internal</td>
-                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Total</td>
+                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Theory{maxRow ? ` /${maxTheory}` : ''}</td>
+                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Internal{maxRow ? ` /${maxInternal}` : ''}</td>
+                      <td style={{ padding: '6px 4px', textAlign: 'center' }}>Total /{totalMax}</td>
                       <td style={{ padding: '6px 4px', textAlign: 'center' }}>Grade</td>
                     </tr>
                   </thead>
@@ -260,22 +367,25 @@ export default function MarksEntry() {
                     {students.map((s) => {
                       const m = marks[s.id] || { theory: '', internal: '' };
                       const total = Number(m.theory || 0) + Number(m.internal || 0);
+                      const pct = total * 100 / totalMax;
                       return (
                         <tr key={s.id} style={{ borderTop: '1px solid rgba(255,255,255,0.05)' }}>
                           <td style={{ padding: '8px 4px', color: '#fff' }}>{s.full_name}</td>
-                          <td style={{ padding: '6px 4px', width: 60 }}><input value={m.theory} onChange={(e) => updateMark(s.id, 'theory', e.target.value)} style={{ ...S.input, textAlign: 'center', padding: '6px 4px' }} /></td>
-                          <td style={{ padding: '6px 4px', width: 60 }}><input value={m.internal} onChange={(e) => updateMark(s.id, 'internal', e.target.value)} style={{ ...S.input, textAlign: 'center', padding: '6px 4px' }} /></td>
+                          <td style={{ padding: '6px 4px', width: 60 }}><input value={m.theory} disabled={examLocked} onChange={(e) => updateMark(s.id, 'theory', e.target.value)} style={{ ...S.input, textAlign: 'center', padding: '6px 4px' }} /></td>
+                          <td style={{ padding: '6px 4px', width: 60 }}><input value={m.internal} disabled={examLocked} onChange={(e) => updateMark(s.id, 'internal', e.target.value)} style={{ ...S.input, textAlign: 'center', padding: '6px 4px' }} /></td>
                           <td style={{ padding: '6px 4px', textAlign: 'center', color: '#5A9ADF', fontWeight: 600 }}>{total || '—'}</td>
-                          <td style={{ padding: '6px 4px', textAlign: 'center', color: total >= passThresholdFor(tenant.boardType) ? '#6AAA90' : '#E05A5A', fontWeight: 600 }}>{total ? gradeFor(total, tenant.boardType) : '—'}</td>
+                          <td style={{ padding: '6px 4px', textAlign: 'center', color: pct >= passThresholdFor(tenant.boardType) ? '#6AAA90' : '#E05A5A', fontWeight: 600 }}>{total ? gradeFor(pct, tenant.boardType) : '—'}</td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-                <button onClick={saveAll} disabled={saving}
-                  style={{ width: '100%', marginTop: 16, padding: 12, border: 'none', borderRadius: 8, background: saving ? 'rgba(255,255,255,0.08)' : '#E8A020', color: '#111113', fontWeight: 700, cursor: saving ? 'not-allowed' : 'pointer', fontSize: 14, fontFamily: 'inherit' }}>
-                  {saving ? 'Saving...' : `✓ Save marks (${students.length} students)`}
-                </button>
+                {!examLocked && (
+                  <button onClick={saveAll} disabled={saving}
+                    style={{ width: '100%', marginTop: 16, padding: 12, border: 'none', borderRadius: 8, background: saving ? 'rgba(255,255,255,0.08)' : '#E8A020', color: '#111113', fontWeight: 700, cursor: saving ? 'not-allowed' : 'pointer', fontSize: 14, fontFamily: 'inherit' }}>
+                    {saving ? 'Saving...' : `✓ Save marks (${students.length} students)`}
+                  </button>
+                )}
               </div>
             )}
           </>

@@ -25,10 +25,14 @@ const S = {
 const EMPTY = {
   address: '', city: '', district: '', pincode: '',
   phone: '', gstin: '', pan: '', registration_no: '', upi_id: '',
+  academic_year_start_month: '6', academic_year_start_day: '1',
 };
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
 export default function BusinessDetails({ NavComponent }) {
-  const { tenant } = useTenant();
+  const { tenant, refreshTenant } = useTenant();
+  const isSchool = tenant?.appType === 'school';
   const isPrincipalOrDoctor = tenant?.role === 'principal' || tenant?.role === 'doctor';
 
   const [form, setForm] = useState(EMPTY);
@@ -46,7 +50,9 @@ export default function BusinessDetails({ NavComponent }) {
     setLoading(true);
     const { data } = await supabase
       .from('branches')
-      .select('address, city, district, pincode, phone, gstin, pan, registration_no, upi_id')
+      .select(isSchool
+        ? 'address, city, district, pincode, phone, gstin, pan, registration_no, upi_id, academic_year_start_month, academic_year_start_day'
+        : 'address, city, district, pincode, phone, gstin, pan, registration_no, upi_id')
       .eq('id', tenant.branchId)
       .maybeSingle();
     if (data) {
@@ -55,6 +61,8 @@ export default function BusinessDetails({ NavComponent }) {
         district: data.district || '', pincode: data.pincode || '',
         phone: data.phone || '', gstin: data.gstin || '', upi_id: data.upi_id || '',
         pan: data.pan || '', registration_no: data.registration_no || '',
+        academic_year_start_month: String(data.academic_year_start_month || 6),
+        academic_year_start_day: String(data.academic_year_start_day || 1),
       });
     }
     setLoading(false);
@@ -86,6 +94,11 @@ export default function BusinessDetails({ NavComponent }) {
         upi_id: form.upi_id.trim() || null,
         pan: form.pan.trim().toUpperCase() || null,
         registration_no: form.registration_no.trim() || null,
+        // Only a school has an academic year start; a hospital's save does not send it.
+        ...(isSchool ? {
+          academic_year_start_month: Number(form.academic_year_start_month) || 6,
+          academic_year_start_day: Number(form.academic_year_start_day) || 1,
+        } : {}),
       })
       .eq('id', tenant.branchId);
 
@@ -96,6 +109,8 @@ export default function BusinessDetails({ NavComponent }) {
       return;
     }
 
+    // Reload the school's settings so the new academic year start applies straight away.
+    if (typeof refreshTenant === 'function') refreshTenant();
     setMessage('✅ Business details saved — these now appear on invoices, certificates, and other printed documents.');
   }
 
@@ -205,6 +220,31 @@ export default function BusinessDetails({ NavComponent }) {
               <input id="business-registration-no" name="business-registration-no" value={form.registration_no} onChange={(e) => update('registration_no', e.target.value)}
                 placeholder="Hospital / school registration or license no." style={S.input} />
             </div>
+
+            {isSchool && (
+              <div style={S.card}>
+                <p style={S.sectionLabel}>Academic year</p>
+                <div style={S.row2}>
+                  <div>
+                    <label htmlFor="business-ay-month" style={S.label}>Starts in month</label>
+                    <select id="business-ay-month" name="business-ay-month" value={form.academic_year_start_month}
+                      onChange={(e) => update('academic_year_start_month', e.target.value)}
+                      style={{ ...S.input, cursor: 'pointer' }}>
+                      {MONTHS.map((m, i) => <option key={m} value={String(i + 1)}>{m}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="business-ay-day" style={S.label}>Day</label>
+                    <select id="business-ay-day" name="business-ay-day" value={form.academic_year_start_day}
+                      onChange={(e) => update('academic_year_start_day', e.target.value)}
+                      style={{ ...S.input, cursor: 'pointer' }}>
+                      {Array.from({ length: 28 }, (_, i) => i + 1).map((d) => <option key={d} value={String(d)}>{d}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <p style={S.hint}>The day your school year begins (most schools: 1 June). Certificates, attendance for a transfer certificate and exam years follow this. Change it only at the start of a year.</p>
+              </div>
+            )}
 
             <button onClick={save} disabled={saving}
               style={{ width: '100%', padding: 13, background: saving ? 'rgba(255,255,255,0.08)' : '#E8A020', color: saving ? 'rgba(255,255,255,0.3)' : '#111113', border: 'none', borderRadius: 8, fontSize: 14, fontWeight: 700, cursor: saving ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>

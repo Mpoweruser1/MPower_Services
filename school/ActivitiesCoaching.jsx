@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
+import { useSchoolAccess } from '../shared/SchoolAccessContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 
@@ -27,7 +28,7 @@ const TYPE_ICONS = {
 // Shared by both the Activities and Coaching tabs — enrolled list,
 // search-to-add below it. Search results already exclude students
 // who are already enrolled (filtered in searchStudentsToEnroll).
-function ParticipantManager({ participants, studentQuery, studentResults, enrolling, onSearch, onEnroll, onRemove }) {
+function ParticipantManager({ participants, studentQuery, studentResults, enrolling, onSearch, onEnroll, onRemove, canEnroll = true, canRemove = true }) {
   return (
     <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
       <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', letterSpacing: 1, textTransform: 'uppercase', margin: '0 0 8px' }}>
@@ -43,30 +44,43 @@ function ParticipantManager({ participants, studentQuery, studentResults, enroll
               <span style={{ fontSize: 12.5, color: '#fff' }}>
                 {p.students?.full_name} <span style={{ color: 'rgba(255,255,255,0.4)' }}>· {p.students?.sid} · {p.students?.classes?.class_name}</span>
               </span>
-              <button onClick={() => onRemove(p.id)}
-                style={{ background: 'none', border: 'none', color: '#E05A5A', cursor: 'pointer', fontSize: 11, fontFamily: 'inherit' }}>
-                Remove
-              </button>
+              {canRemove && (
+                <button onClick={() => onRemove(p.id)}
+                  style={{ background: 'none', border: 'none', color: '#E05A5A', cursor: 'pointer', fontSize: 11, fontFamily: 'inherit' }}>
+                  Remove
+                </button>
+              )}
             </div>
           ))}
         </div>
       )}
 
-      <input value={studentQuery} onChange={(e) => onSearch(e.target.value)}
-        placeholder="Search student to add..." disabled={enrolling}
-        style={{ width: '100%', padding: '8px 12px', background: '#111113', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, fontSize: 12.5, color: '#fff', outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }} />
-      {studentResults.map((s) => (
-        <div key={s.id} onClick={() => onEnroll(s.id)}
-          style={{ padding: '7px 10px', cursor: enrolling ? 'not-allowed' : 'pointer', fontSize: 12, color: '#fff', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-          {s.full_name} <span style={{ color: 'rgba(255,255,255,0.4)' }}>· {s.sid} · {s.classes?.class_name}</span>
-        </div>
-      ))}
+      {canEnroll && (
+        <>
+          <input value={studentQuery} onChange={(e) => onSearch(e.target.value)}
+            placeholder="Search student to add..." disabled={enrolling}
+            style={{ width: '100%', padding: '8px 12px', background: '#111113', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 6, fontSize: 12.5, color: '#fff', outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }} />
+          {studentResults.map((s) => (
+            <div key={s.id} onClick={() => onEnroll(s.id)}
+              style={{ padding: '7px 10px', cursor: enrolling ? 'not-allowed' : 'pointer', fontSize: 12, color: '#fff', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+              {s.full_name} <span style={{ color: 'rgba(255,255,255,0.4)' }}>· {s.sid} · {s.classes?.class_name}</span>
+            </div>
+          ))}
+        </>
+      )}
     </div>
   );
 }
 
 export default function ActivitiesCoaching() {
   const { tenant } = useTenant();
+  // Buttons the signed-in role cannot use are hidden. The database enforces the same
+  // rules (A1), so this is only so nobody sees a button that would be refused.
+  // Outside the access provider everything stays visible and the database decides.
+  const access = useSchoolAccess();
+  const canAddItem = !access || access.can('school_setup', 'can_create');
+  const canEnroll  = !access || (access.can('activities', 'can_create') && access.can('activities', 'can_edit'));
+  const canRemove  = !access || access.can('activities', 'can_delete');
   const [tab, setTab]               = useState('activities');
   const [activities, setActivities] = useState([]);
   const [coaching, setCoaching]     = useState([]);
@@ -287,10 +301,12 @@ export default function ActivitiesCoaching() {
               {t.l}
             </button>
           ))}
-          <button onClick={() => setShowAdd(true)}
-            style={{ marginLeft: 'auto', padding: '8px 16px', fontSize: 13, borderRadius: 20, cursor: 'pointer', border: 'none', background: '#6AAA90', color: '#111113', fontFamily: 'inherit', fontWeight: 600 }}>
-            + Add
-          </button>
+          {canAddItem && (
+            <button onClick={() => setShowAdd(true)}
+              style={{ marginLeft: 'auto', padding: '8px 16px', fontSize: 13, borderRadius: 20, cursor: 'pointer', border: 'none', background: '#6AAA90', color: '#111113', fontFamily: 'inherit', fontWeight: 600 }}>
+              + Add
+            </button>
+          )}
         </div>
 
         {loading ? (
@@ -324,6 +340,7 @@ export default function ActivitiesCoaching() {
                       <ParticipantManager
                         participants={participants} studentQuery={studentQuery} studentResults={studentResults}
                         enrolling={enrolling} onSearch={searchStudentsToEnroll} onEnroll={enrollStudent} onRemove={removeParticipant}
+                        canEnroll={canEnroll} canRemove={canRemove}
                       />
                     )}
                   </div>
@@ -359,6 +376,7 @@ export default function ActivitiesCoaching() {
                       <ParticipantManager
                         participants={participants} studentQuery={studentQuery} studentResults={studentResults}
                         enrolling={enrolling} onSearch={searchStudentsToEnroll} onEnroll={enrollStudent} onRemove={removeParticipant}
+                        canEnroll={canEnroll} canRemove={canRemove}
                       />
                     )}
                   </div>

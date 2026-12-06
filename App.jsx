@@ -26,6 +26,7 @@ import HomeworkView from './website/pages/HomeworkView';
 import PrivacyPolicy from './website/pages/PrivacyPolicy';
 import TermsOfService from './website/pages/TermsOfService';
 import RefundPolicy from './website/pages/RefundPolicy';
+import Verify from './website/pages/Verify';
 
 // School
 import SchoolDashboard from './school/Dashboard';
@@ -199,7 +200,8 @@ function AppRoutes() {
     && !path.startsWith('/privacy')
     && !path.startsWith('/terms')
     && !path.startsWith('/refund')
-    && !path.startsWith('/pay/');
+    && !path.startsWith('/pay/')
+    && !path.startsWith('/verify');
 
   // Idle timeout...
   useEffect(() => {    if (!session) return;
@@ -276,6 +278,10 @@ function AppRoutes() {
 
       {/* ── Payment — public ── */}
       <Route path="/pay/:token"      element={<PayFee />} />
+
+      {/* ── Print verification — public. The link printed at the foot of every
+          audited printout (shared/printAuditStamp.js) opens here (5-12-2026). ── */}
+      <Route path="/verify"          element={<Verify />} />
 
       {/* MAJOR FINDING: neither of these had a route at all. Both are
           real, working public booking pages — the exact URLs

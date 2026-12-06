@@ -167,74 +167,23 @@ export default function TransferCertificate() {
     if (!validate()) return;
     setIssuing(true);
 
-    // Check if TC already issued for this student
-    const { data: existing } = await supabase
-      .from('transfer_certificates')
-      .select('id, tc_no')
-      .eq('student_id', student.id)
-      .maybeSingle();
-
-    if (existing) {
-      setError(`TC already issued for this student — TC No: ${existing.tc_no}`);
-      setIssuing(false);
-      return;
-    }
-
-    // Generate TC number
-    // transfer_certificates has no app_id column — tenant scoping goes
-    // through student_id -> students.app_id, same indirect pattern
-    // already confirmed on ipd_admissions/opd_visits earlier this
-    // session. The old .eq('app_id', ...) here referenced a column
-    // that doesn't exist and would have failed this query outright.
-    const year  = new Date().getFullYear();
-    const { count } = await supabase
-      .from('transfer_certificates')
-      .select('id, students!inner(app_id)', { count: 'exact', head: true })
-      .eq('students.app_id', tenant.appId);
-
-    const tcNo = `TC/${year}/${String((count || 0) + 1).padStart(4, '0')}`;
+    // One database step does it all: refuses a second TC for the same student,
+    // numbers the certificate (TC/year/0001), saves it and marks the student
+    // as TC issued. If any part fails, nothing is saved.
     const finalReason = reason === 'Other' ? reasonOther.trim() : reason;
+    const { data: tc, error: tcErr } = await supabase.rpc('issue_transfer_certificate', {
+      p_student:        student.id,
+      p_reason:         finalReason,
+      p_issue_date:     leavingDate,
+      p_conduct:        conduct,
+      p_override:       overrideReason.trim() || null,
+      p_remarks:        remarks.trim() || null,
+      p_attendance_pct: attendancePct,
+    });
 
-    // Field names below are corrected to match the real schema:
-    // reason_leaving -> reason, date_of_leaving -> issue_date (which
-    // is NOT NULL — it was never actually being set before), conduct
-    // -> conduct_grade, issued_at dropped (created_at already
-    // defaults to now()), app_id dropped (no such column). remarks
-    // and attendance_pct have no dedicated columns — both now go into
-    // the fields jsonb column, which exists specifically for this.
-    const { data: tc, error: tcErr } = await supabase
-      .from('transfer_certificates')
-      .insert({
-        student_id:      student.id,
-        tc_no:           tcNo,
-        reason:          finalReason,
-        issue_date:      leavingDate,
-        conduct_grade:   conduct,
-        override_reason: overrideReason.trim() || null,
-        issued_by:       tenant.userRowId,
-        fields: {
-          remarks: remarks.trim() || null,
-          attendance_pct: attendancePct,
-        },
-      })
-      .select()
-      .single();
-
-    if (tcErr) {
+    if (tcErr || !tc) {
       console.error('TC issue failed:', tcErr);
-      setError(tcErr.message || 'Failed to issue TC. Please try again.');
-      setIssuing(false);
-      return;
-    }
-
-    // Update student status
-    // Previously unchecked — a TC could be issued and printed while
-    // the student silently stayed 'active' in the database, so they'd
-    // still appear in class lists, fee dues, and attendance.
-    const { error: statusErr } = await supabase.from('students').update({ status: 'tc_issued' }).eq('id', student.id);
-    if (statusErr) {
-      console.error('Updating student status to tc_issued failed:', statusErr);
-      setError(`TC record was created, but updating the student's status failed: ${statusErr.message}. Please contact support — this student may still appear as active.`);
+      setError(tcErr?.message || 'Failed to issue TC. Please try again.');
       setIssuing(false);
       return;
     }
@@ -485,7 +434,7 @@ export default function TransferCertificate() {
               {/* TC Number and Date */}
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16, fontSize: 12 }}>
                 <span><strong>TC No:</strong> {issuedTc.tc_no}</span>
-                <span><strong>Date:</strong> {new Date(issuedTc.created_at).toLocaleDateString('en-IN')}</span>
+                <span><strong>Date:</strong> {new Date(issuedTc.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}</span>
               </div>
 
               {/* Student details */}
@@ -526,7 +475,7 @@ export default function TransferCertificate() {
 
               {/* Audit stamp */}
               <div style={{ marginTop: 20, padding: '8px 12px', background: '#f5f5f5', borderRadius: 4, fontSize: 12, color: '#888', fontFamily: 'monospace' }}>
-                TC No: {issuedTc.tc_no} · Issued: {new Date(issuedTc.created_at).toLocaleString('en-IN')} · By: {issuedTc.principalName} · Powered by MPower
+                TC No: {issuedTc.tc_no} · Issued: {new Date(issuedTc.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} · By: {issuedTc.principalName}
               </div>
             </div>
           </div>

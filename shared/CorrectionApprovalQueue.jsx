@@ -70,27 +70,37 @@ function RequestCard({ request, onDecision, tenant }) {
     setProcessing(true);
     setError('');
 
-    // Apply the actual change
-    const { error: applyErr } = await applyCorrection(request);
-    if (applyErr) {
-      setError(`Failed to apply change: ${applyErr.message}`);
-      setProcessing(false);
-      return;
+    // Student corrections: one server step applies the change AND marks the request
+    // approved together (all-or-nothing, principal only, still pending only).
+    if (request.module === 'student' && request.request_type === 'correction') {
+      const { error: rpcErr } = await supabase.rpc('approve_student_correction', { p_request: request.id });
+      if (rpcErr) {
+        setError(`Failed to apply change: ${rpcErr.message}`);
+        setProcessing(false);
+        return;
+      }
+    } else {
+      // Other modules: apply the actual change, then mark as approved
+      const { error: applyErr } = await applyCorrection(request);
+      if (applyErr) {
+        setError(`Failed to apply change: ${applyErr.message}`);
+        setProcessing(false);
+        return;
+      }
+
+      const { error: updateErr } = await supabase
+        .from('correction_requests')
+        .update({
+          status:      'approved',
+          reviewed_by: tenant.userRowId,
+          reviewed_at: new Date().toISOString(),
+          applied:     true,
+          applied_at:  new Date().toISOString(),
+        })
+        .eq('id', request.id);
+
+      if (updateErr) { setError('Approved but failed to log decision.'); setProcessing(false); return; }
     }
-
-    // Mark as approved
-    const { error: updateErr } = await supabase
-      .from('correction_requests')
-      .update({
-        status:      'approved',
-        reviewed_by: tenant.userRowId,
-        reviewed_at: new Date().toISOString(),
-        applied:     true,
-        applied_at:  new Date().toISOString(),
-      })
-      .eq('id', request.id);
-
-    if (updateErr) { setError('Approved but failed to log decision.'); setProcessing(false); return; }
 
     // Notify requester via WhatsApp
     await supabase.functions.invoke('send-whatsapp', {

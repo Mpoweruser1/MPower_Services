@@ -89,26 +89,32 @@ export default function HomeworkTracking() {
     const className = classes.find((c) => c.id === selectedClass)?.class_name || '';
     const shareUrl = `${window.location.origin}/homework/${selectedClass}`;
     const { data: students } = await supabase
-      .from('students').select('parent_phone').eq('app_id', tenant.appId)
+      .from('students').select('id').eq('app_id', tenant.appId)
       .eq('class_id', selectedClass).eq('section', selectedSection).eq('status', 'active');
 
-    let sent = 0;
-    for (const s of (students || [])) {
-      if (!s.parent_phone) continue;
+    // invoke() does not throw when WhatsApp fails and the function answers 200 even when nothing was sent,
+    // so only the "sent" count it returns is trusted.
+    const ids = (students || []).map((s) => s.id);
+    let sent = 0, skipped = false, failedCalls = 0;
+    for (let i = 0; i < ids.length; i += 200) {
       try {
-        await supabase.functions.invoke('send-whatsapp', {
+        const { data, error: waErr } = await supabase.functions.invoke('send-whatsapp', {
           body: {
-            type: 'homework_posted', phone: s.parent_phone,
+            type: 'homework_posted', studentIds: ids.slice(i, i + 200),
             className, section: selectedSection, subject: form.subject,
             description: form.description.trim(), shareUrl,
           },
         });
-        sent++;
-      } catch { /* one failure shouldn't block the rest */ }
+        if (waErr) { console.error('Homework message failed:', waErr); failedCalls++; }
+        else if (data?.skipped) { skipped = true; break; }
+        else sent += data?.sent || 0;
+      } catch (err) { console.error('Homework message failed:', err); failedCalls++; }
     }
 
     setForm((f) => ({ ...f, description: '' }));
-    setMessage(`✅ Homework saved and sent to ${sent} parent${sent !== 1 ? 's' : ''}.`);
+    if (skipped) setMessage('⚠️ Homework saved. WhatsApp was NOT sent — no approved message template exists for homework yet. Parents can see it through the homework link.');
+    else if (sent === 0) setMessage('⚠️ Homework saved, but no WhatsApp message could be sent (missing phone numbers, opt-outs, or a service error).');
+    else setMessage(`✅ Homework saved and sent to ${sent} parent${sent !== 1 ? 's' : ''}.${failedCalls ? ' ⚠️ Some messages failed.' : ''}`);
     setSending(false);
     loadEntries();
   }

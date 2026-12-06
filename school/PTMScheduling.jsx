@@ -107,29 +107,29 @@ export default function PTMScheduling() {
     setSending(true);
     setMessage('');
 
-    let query = supabase.from('students').select('id, full_name, parent_phone').eq('app_id', tenant.appId).eq('status', 'active');
+    let query = supabase.from('students').select('id, full_name').eq('app_id', tenant.appId).eq('status', 'active');
     if (session.class_id) query = query.eq('class_id', session.class_id);
     const { data: students } = await query;
 
     const bookingUrl = `${window.location.origin}/ptm/${session.id}`;
-    let sent = 0;
-    for (const s of (students || [])) {
-      if (!s.parent_phone) continue;
+    // invoke() does not throw when WhatsApp fails and the function answers 200 even when nothing was sent,
+    // so only the "sent" count it returns is trusted.
+    const ids = (students || []).map((s) => s.id);
+    let sent = 0, skipped = false, failedCalls = 0;
+    for (let i = 0; i < ids.length; i += 200) {
       try {
-        await supabase.functions.invoke('send-whatsapp', {
-          body: {
-            type: 'ptm_invite',
-            phone: s.parent_phone,
-            studentName: s.full_name,
-            sessionTitle: session.title,
-            bookingUrl,
-          },
+        const { data, error: waErr } = await supabase.functions.invoke('send-whatsapp', {
+          body: { type: 'ptm_invite', studentIds: ids.slice(i, i + 200), sessionTitle: session.title, bookingUrl },
         });
-        sent++;
-      } catch { /* one failure shouldn't block the rest */ }
+        if (waErr) { console.error('PTM invite failed:', waErr); failedCalls++; }
+        else if (data?.skipped) { skipped = true; break; }
+        else sent += data?.sent || 0;
+      } catch (err) { console.error('PTM invite failed:', err); failedCalls++; }
     }
     setSending(false);
-    setMessage(`✅ Sent invites to ${sent} parent${sent !== 1 ? 's' : ''}.`);
+    if (skipped) setMessage('⚠️ Invites were NOT sent — no approved WhatsApp template exists for PTM invites yet.');
+    else if (sent === 0) setMessage('⚠️ No invites could be sent (missing phone numbers, opt-outs, or a service error).');
+    else setMessage(`✅ Sent invites to ${sent} parent${sent !== 1 ? 's' : ''}.${failedCalls ? ' ⚠️ Some invites failed.' : ''}`);
   }
 
   return (
