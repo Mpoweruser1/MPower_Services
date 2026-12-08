@@ -166,7 +166,7 @@ export function useCitizenAuth(appId) {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+              'Authorization': `Bearer ${authData.session?.access_token}`,
             },
             body: JSON.stringify({
               phone, purpose: 'citizen_login', bypassOtp: true,
@@ -214,7 +214,9 @@ export function useCitizenAuth(appId) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
+            // The caller's OWN session token, so verify-otp can confirm that
+            // newAuthId really is this session (W3, 08-12-2026).
+            'Authorization': `Bearer ${authData.session?.access_token}`,
           },
           body: JSON.stringify({
             phone, otp: token, purpose: 'citizen_login',

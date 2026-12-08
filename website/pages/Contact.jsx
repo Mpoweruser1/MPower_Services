@@ -29,6 +29,7 @@ export default function Contact() {
   });
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted]   = useState(false);
+  const [sendError, setSendError]   = useState('');
 
   const { errors, touched, validate, touch, onChange: onValidate } =
     useFormValidation(RULES);
@@ -55,38 +56,38 @@ export default function Contact() {
     }
 
     setSubmitting(true);
+    setSendError('');
 
-    const { data: client } = await supabase
-      .from('crm_clients')
-      .insert({
-        org_name:       form.org.trim() || form.name.trim(),
-        app_type:       ['school', 'hospital', 'grievance'].includes(form.type) ? form.type : 'school',
-        contact_person: form.name.trim(),
-        phone:          form.phone.trim() || null,
-        status:         'trial',
-      })
-      .select()
-      .single();
+    // One server function checks the fields, limits abuse and creates the
+    // ticket. The browser no longer writes to crm_clients / support_tickets
+    // (the database refused those writes, which is why enquiries were lost
+    // while this page still said "Message received").
+    const { data: result, error: rpcErr } = await supabase.rpc('submit_website_enquiry', {
+      p_name:    form.name.trim(),
+      p_org:     form.org.trim(),
+      p_phone:   form.phone.trim(),
+      p_email:   form.email.trim(),
+      p_type:    form.type,
+      p_message: form.message,
+    });
 
-    if (client) {
-      const { error: ticketErr } = await supabase.from('support_tickets').insert({
-        client_id:   client.id,
-        ticket_no:   'TKT-' + Date.now(),
-        type:        'billing',
-        priority:    'P3',
-        subject:     `Website enquiry — ${form.name} (${form.type})`,
-        description: `Phone: ${form.phone || '—'} · Email: ${form.email || '—'}\n\n${form.message}`,
-        status:      'open',
-      });
-      if (ticketErr) {
-        // Previously unchecked — a website enquiry from a potential
-        // customer could silently vanish with no record anywhere.
-        console.error('Creating enquiry ticket failed:', ticketErr);
-      }
+    if (rpcErr || !result || result.ok !== true) {
+      if (rpcErr) console.error('Website enquiry failed:', rpcErr);
+      setSendError(
+        (result && result.error) ||
+        'Sorry, we could not send your message. Please try again, or WhatsApp us on +91 82973 58567.'
+      );
+      setSubmitting(false);
+      return;
+    }
 
+    // Best-effort heads-up to the team; the enquiry is already saved.
+    try {
       await supabase.functions.invoke('send-whatsapp', {
-        body: { type: 'website_enquiry', clientId: client.id, name: form.name, enquiryType: form.type },
+        body: { type: 'website_enquiry', clientId: result.client_id, name: form.name, enquiryType: form.type },
       });
+    } catch (e) {
+      console.error('Enquiry notification failed:', e);
     }
 
     setSubmitting(false);
@@ -220,6 +221,12 @@ export default function Contact() {
             rows={4}
             maxLength={1000}
           />
+
+          {sendError && (
+            <div style={{ background: 'rgba(224,90,90,0.08)', border: '1px solid rgba(224,90,90,0.2)', borderRadius: 8, padding: '8px 12px', marginBottom: 12, fontSize: 12, color: '#E05A5A' }}>
+              ⚠ {sendError}
+            </div>
+          )}
 
           <button onClick={submit} disabled={submitting}
             style={{ width: '100%', padding: 14, background: submitting ? 'rgba(255,255,255,0.08)' : '#E8A020', color: submitting ? 'rgba(255,255,255,0.3)' : '#111113', border: 'none', borderRadius: 8, fontSize: 15, fontWeight: 700, cursor: submitting ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
