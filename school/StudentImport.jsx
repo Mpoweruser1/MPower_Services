@@ -113,11 +113,13 @@ export default function StudentImport({ classes, classesLoaded }) {
         <div style={{ background: 'rgba(106,170,144,0.08)', border: '1px solid rgba(106,170,144,0.25)', borderRadius: 12, padding: 20, marginBottom: 16 }}>
           <p style={{ margin: '0 0 4px', fontSize: 20, fontWeight: 700, color: '#6AAA90' }}>✓ {doneCount} student{doneCount === 1 ? '' : 's'} imported</p>
           <p style={{ margin: 0, fontSize: 13, color: 'rgba(255,255,255,0.5)', lineHeight: 1.6 }}>
-            Each student has a student ID. Fees are not created by the import — bill them the same way as for any admitted student.
+            Each student has a student ID. Fees are not created by the import. Open Fee Structure and press
+            "Update dues" on each fee — that bills all your students, including these, in one click per fee.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button onClick={resetAll} style={S.secondary}>Import another file</button>
+          <Link to="/school/fee-structure" style={{ ...S.secondary, textDecoration: 'none' }}>💰 Fee Structure</Link>
           <Link to="/school/attendance" style={{ ...S.secondary, textDecoration: 'none' }}>✅ Mark attendance</Link>
           <Link to="/school/dashboard" style={{ ...S.secondary, textDecoration: 'none' }}>🏠 Dashboard</Link>
         </div>
