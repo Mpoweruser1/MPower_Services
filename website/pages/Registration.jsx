@@ -324,7 +324,7 @@ export default function Registration() {
             Welcome to MPower!
           </h2>
           <p style={{ fontSize: 14, color: 'rgba(255,255,255,0.5)', margin: '0 0 6px', lineHeight: 1.7 }}>
-            Your account is ready. Check your WhatsApp for a welcome message.
+            {`Your account is ready. Sign in to finish setting up your ${form.appType === 'hospital' ? 'hospital' : 'school'}.`}
           </p>
           <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.6)', margin: '0 0 28px' }}>
             6 months free on Basic tier has started · ఉచిత ట్రయల్ ప్రారంభమైంది

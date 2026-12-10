@@ -12,6 +12,7 @@ import BugReporter from '../shared/BugReporter';
 const ROLE_LABELS = {
   teacher: 'Teacher',
   fee_clerk: 'Fee Clerk',
+  warden: 'Warden',
 };
 
 const S = {
@@ -180,6 +181,7 @@ export default function ManageStaff() {
               <select id="staff-role" name="staff-role" value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))} style={S.select}>
                 <option value="teacher">Teacher</option>
                 <option value="fee_clerk">Fee Clerk</option>
+                <option value="warden">Warden</option>
               </select>
             </div>
           </div>

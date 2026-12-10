@@ -1,6 +1,7 @@
 // school/StudentAdmission.jsx — FINAL
 // Full validation + auto-save + unsaved changes guard
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
 import { useFormValidation, validators } from '../shared/useFormValidation';
@@ -12,6 +13,7 @@ import NextActions from '../shared/NextActions';
 import WelfareSchemesPanel from '../shared/WelfareSchemesPanel';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
+import StudentImport from './StudentImport';
 import { istToday } from '../shared/schoolDates';
 
 // ─────────────────────────────────────────────────────────────
@@ -69,9 +71,12 @@ export default function StudentAdmission() {
   const { tenant } = useTenant();
   const [form, setForm]         = useState(EMPTY_FORM);
   const [classes, setClasses]   = useState([]);
+  const [classesLoaded, setClassesLoaded] = useState(false);
   const [saving, setSaving]     = useState(false);
   const [admitted, setAdmitted] = useState(null);
   const [error, setError]       = useState('');
+  // 'one' = admit one student (the form), 'import' = spreadsheet import
+  const [mode, setMode]           = useState('one');
 
   // ── Validation ──────────────────────────────────────────────
   const {
@@ -93,6 +98,7 @@ export default function StudentAdmission() {
       .eq('app_id', tenant.appId)
       .order('class_order');
     setClasses(data || []);
+    setClassesLoaded(true);
   }
 
   function update(field, value) {
@@ -253,10 +259,31 @@ export default function StudentAdmission() {
             Student Admission · విద్యార్థి చేర్పు
           </p>
           <h1 style={{ fontSize: 22, fontWeight: 600, color: '#fff', margin: 0, letterSpacing: -0.5 }}>
-            New Student
+            {mode === 'import' ? 'Import Students' : 'New Student'}
           </h1>
         </div>
 
+        {/* Add one student | Import from spreadsheet */}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+          {[
+            { value: 'one',    label: '👤 Add one student' },
+            { value: 'import', label: '📄 Import from spreadsheet' },
+          ].map((t) => (
+            <button key={t.value} onClick={() => setMode(t.value)}
+              style={{ flex: 1, padding: '10px 8px', borderRadius: 8, cursor: 'pointer', fontFamily: 'inherit', fontSize: 13,
+                border: `1px solid ${mode === t.value ? 'rgba(232,160,32,0.5)' : 'rgba(255,255,255,0.08)'}`,
+                background: mode === t.value ? 'rgba(232,160,32,0.06)' : '#161618',
+                color: mode === t.value ? '#E8A020' : 'rgba(255,255,255,0.5)',
+                fontWeight: mode === t.value ? 600 : 400 }}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'import' ? (
+          <StudentImport classes={classes} classesLoaded={classesLoaded} />
+        ) : (
+        <>
         {/* Draft restore banner */}
         {hasDraft && (
           <DraftBanner
@@ -425,6 +452,16 @@ export default function StudentAdmission() {
               max={istToday()}
             />
           </div>
+
+          {classesLoaded && classes.length === 0 && (
+            <div style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.15)', borderRadius: 10, padding: '12px 14px', marginBottom: 14, fontSize: 12, color: 'rgba(255,255,255,0.5)', lineHeight: 1.6 }}>
+              <span style={{ color: '#E8A020', fontWeight: 500 }}>No classes created yet.</span>{' '}
+              A student must be placed in a class.{' '}
+              <Link to="/portal/setup" style={{ color: '#E8A020', textDecoration: 'none', fontWeight: 500 }}>
+                Open setup wizard →
+              </Link>
+            </div>
+          )}
 
           <div style={S.row2}>
             <FormField
@@ -607,6 +644,8 @@ export default function StudentAdmission() {
         <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.25)', textAlign: 'center', marginTop: 10 }}>
           Fields marked <span style={{ color: '#E05A5A' }}>*</span> are required
         </p>
+        </>
+        )}
       </div>
 
       <SchoolNav />

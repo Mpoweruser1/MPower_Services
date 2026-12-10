@@ -301,7 +301,7 @@ export default function RequestStaffAccess() {
           </div>
 
           <div style={{ textAlign: 'center', fontSize: 11, color: '#94a3b8', lineHeight: 1.6 }}>
-            Setup is completely free · mpowerind.in · support@mpowerind.in
+            Setup is completely free · mpowerind.in · adminzoho@mpowerind.in
           </div>
 
         </form>

@@ -67,6 +67,8 @@ export default function PortalDashboard() {
   const { session, tenant, loading: tenantLoading } = useTenant();
   const [appInfo, setAppInfo] = useState(null);
   const [loading, setLoading] = useState(true);
+  // null = not checked yet; number = how many classes this school has
+  const [classCount, setClassCount] = useState(null);
 
   useEffect(() => {
     async function loadAppInfo() {
@@ -77,6 +79,15 @@ export default function PortalDashboard() {
         .eq('id', tenant.appId)
         .single();
       setAppInfo(data);
+      // A school with no classes cannot admit students yet — used to show
+      // the "Finish setting up" box below. A failed count stays null (no box).
+      if ((data?.app_type || tenant?.appType) === 'school') {
+        const { count, error: countErr } = await supabase
+          .from('classes')
+          .select('id', { count: 'exact', head: true })
+          .eq('app_id', tenant.appId);
+        if (!countErr) setClassCount(count ?? 0);
+      }
       setLoading(false);
     }
     if (!tenantLoading) loadAppInfo();
@@ -185,6 +196,22 @@ export default function PortalDashboard() {
             </span>
           )}
         </div>
+
+        {/* First-time setup — principal of a school that has no classes yet */}
+        {isSchool && tenant.role === 'principal' && classCount === 0 && (
+          <div style={{ background: 'rgba(232,160,32,0.06)', border: '1px solid rgba(232,160,32,0.15)', borderRadius: 12, padding: '14px 16px', marginBottom: 24 }}>
+            <p style={{ margin: '0 0 6px', fontSize: 13, fontWeight: 500, color: '#E8A020' }}>
+              🚀 Finish setting up your school
+            </p>
+            <p style={{ margin: '0 0 10px', fontSize: 12, color: 'rgba(255,255,255,0.4)', lineHeight: 1.6 }}>
+              Your school has no classes yet, so students cannot be admitted. The setup wizard takes a few minutes.
+            </p>
+            <Link to="/portal/setup"
+              style={{ fontSize: 13, color: '#E8A020', textDecoration: 'none', fontWeight: 500 }}>
+              Open setup wizard →
+            </Link>
+          </div>
+        )}
 
         {/* Quick access */}
         <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.3)', letterSpacing: '2px', textTransform: 'uppercase', marginBottom: 14 }}>
