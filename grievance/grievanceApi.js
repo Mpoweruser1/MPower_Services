@@ -1061,8 +1061,15 @@ export async function fetchReportRollup(level) {
   const view = REPORT_VIEWS[level];
   if (!view) throw new Error(`Unknown report level: ${level}`);
   // Every page, in a fixed order (a view with more than 1,000 lines -- villages -- used to stop at
-  // the first 1,000 without saying so). Ordered by the name shown on the line so pages never overlap.
-  const orderBy = { village: ['village_name', 'mandal_name'], mandal: ['mandal_name'], category: ['category'], constituency: ['constituency_name'] }[level] || [];
+  // the first 1,000 without saying so). Ordered by the name shown on the line, then by the line's
+  // own id (10-12-2026): names can repeat (two villages of one name, a mandal name used in several
+  // districts), and rows that tie could otherwise be skipped or repeated between pages.
+  const orderBy = {
+    village: ['village_name', 'mandal_name', 'village_id'],
+    mandal: ['mandal_name', 'mandal_id'],
+    category: ['category'],
+    constituency: ['constituency_name', 'constituency_id'],
+  }[level] || [];
   return fetchAllPages(() => orderBy.reduce(
     (q, col) => q.order(col, { ascending: true }),
     supabase.from(view).select('*'),

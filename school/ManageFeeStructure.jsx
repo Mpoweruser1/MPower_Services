@@ -1,4 +1,4 @@
-// school/ManageFeeStructure.jsx — UPDATED (fee categories, who the fee applies to, rate-based fees, edit / turn off; a duplicate fee is refused)
+// school/ManageFeeStructure.jsx — UPDATED (fee categories, who the fee applies to, rate-based fees, edit / turn off; a duplicate fee is refused; "New academic year" panel: next year's fees with a percent / amount change, promote, dues, skipped students; mid-year fee change)
 // A fee is defined once here; "Generate dues" then creates the due for every matching student.
 // The amount can be fixed, or worked out per student: hostel fee by room type + sharing, transport fee by distance.
 // Concessions (set on the student's page) are applied automatically. A due that already has a payment is never changed.
@@ -9,7 +9,11 @@ import { useTenant } from '../context/TenantContext';
 import SchoolNav from '../shared/SchoolNav';
 import BugReporter from '../shared/BugReporter';
 import { findDuplicateFeeStructure, duplicateFeeMessage } from '../shared/feeStructureLogic';
-import { tenantAcademicYear, academicYearStartingIn } from '../shared/schoolDates';
+import { tenantAcademicYear, academicYearStartingIn, istToday, fmtIstDate } from '../shared/schoolDates';
+import {
+  ROUND_STEPS, buildNextYearLines, nextYearInsertRows, lineProblem,
+  buildChangeLines, changeUpdates, parseRupees, promotionDoneFor, amountLooksOff, feeDuesRisk,
+} from '../shared/feeYearRollover';
 
 function currency(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
 
@@ -58,7 +62,25 @@ export default function ManageFeeStructure() {
   const [editing, setEditing] = useState(null); // { id, fee_type, amount, due_date, pricing }
   const [showGaps, setShowGaps] = useState(false);
 
+  // "New academic year" panel (10-12-2026): copy this year's fees into next year with a percent / amount
+  // change, promote, create the dues, check who was skipped -- in that order. Also a mid-year change.
+  const nextYearInfo = academicYearStartingIn(thisYear.startYear + 1, tenant?.academicYearStartMonth || 6, tenant?.academicYearStartDay || 1);
+  const nextYear = nextYearInfo.label;
+  const [yrOpen, setYrOpen] = useState(false);
+  const [yrMode, setYrMode] = useState('next'); // 'next' | 'change'
+  const [yrChange, setYrChange] = useState({ mode: 'percent', direction: 'increase', value: '', step: 1 });
+  const [yrLines, setYrLines] = useState(null); // lines being reviewed; null until "Show new amounts"
+  const [yrBusy, setYrBusy] = useState(false);
+  const [yrMsg, setYrMsg] = useState('');
+  const [promoDone, setPromoDone] = useState(null); // true / false, or null when it could not be checked
+  const [movedOther, setMovedOther] = useState(false);
+  const [duesCount, setDuesCount] = useState(null);
+  const [bulk, setBulk] = useState(null); // { phase: 'preview' | 'done', rows, totals }
+  const [concCount, setConcCount] = useState(null); // students with an active concession
+  const [riskTick, setRiskTick] = useState(false); // "I understand" for a risky Update dues
+
   useEffect(() => { if (tenant?.appId) { loadClasses(); loadStructures(); loadGaps(); } }, [tenant?.appId]);
+  useEffect(() => { if (tenant?.appId && !loading) loadYearStatus(); }, [tenant?.appId, loading, structures, yrOpen]); // also fresh every time the panel is opened
 
   async function loadClasses() {
     const { data } = await supabase.from('classes').select('id, class_name').eq('app_id', tenant.appId).order('class_order');
@@ -92,6 +114,7 @@ export default function ManageFeeStructure() {
   async function runPreview(structureId, name) {
     const { data, error } = await supabase.rpc('generate_fee_dues', { p_structure: structureId, p_dry_run: true });
     if (error) { console.error('Fee preview failed:', error); setMessage(error.message || 'Could not work out the dues.'); return false; }
+    setRiskTick(false);
     setPreview({ id: structureId, name, result: data });
     return true;
   }
@@ -161,6 +184,126 @@ export default function ManageFeeStructure() {
     loadStructures();
   }
 
+  // ---- New academic year panel -------------------------------------------------------------------
+  const nextFees = structures.filter((s) => s.academic_year === nextYear && s.active);
+
+  async function loadYearStatus() {
+    // Step 2: has a promotion to next year been run (and not undone)?
+    const { data: batches, error: bErr } = await supabase.from('promotion_batches')
+      .select('id, to_academic_year, status').eq('app_id', tenant.appId);
+    if (bErr) { console.error('Checking promotion failed:', bErr); setPromoDone(null); }
+    else setPromoDone(promotionDoneFor(batches, nextYear));
+    // Concessions are not tied to a year, so every active one also applies to next year's dues.
+    const { count: concN, error: cErr } = await supabase.from('fee_concessions').select('id', { count: 'exact', head: true }).eq('app_id', tenant.appId).eq('active', true);
+    if (cErr) { console.error('Counting concessions failed:', cErr); setConcCount(null); }
+    else setConcCount(concN || 0);
+    // Step 3: how many dues already exist for next year's fees?
+    const ids = nextFees.map((s) => s.id);
+    let total = 0;
+    for (let i = 0; i < ids.length; i += 150) {
+      const { count, error } = await supabase.from('fee_dues').select('id', { count: 'exact', head: true }).in('fee_structure_id', ids.slice(i, i + 150));
+      if (error) { console.error('Counting dues failed:', error); setDuesCount(null); return; }
+      total += count || 0;
+    }
+    setDuesCount(total);
+  }
+
+  function switchYrMode(mode) { setYrMode(mode); setYrLines(null); setYrMsg(''); }
+
+  function showNewAmounts() {
+    setYrMsg('');
+    setYrLines(yrMode === 'next'
+      ? buildNextYearLines(structures, { fromYear: thisYear.label, toYear: nextYear, change: yrChange })
+      : buildChangeLines(structures, { year: thisYear.label, change: yrChange }));
+  }
+
+  function setYrLine(index, patch) { setYrLines((ls) => ls.map((l, i) => (i === index ? { ...l, ...patch } : l))); }
+
+  async function saveNextYearFees() {
+    setYrMsg('');
+    const picked = (yrLines || []).filter((l) => l.picked && l.status === 'new');
+    if (picked.some((l) => lineProblem(l))) { setYrMsg('Fix the amounts marked in red first.'); return; }
+    const rows = nextYearInsertRows(yrLines, { appId: tenant.appId, toYear: nextYear });
+    if (rows.length === 0) { setYrMsg('Nothing to create — tick at least one fee.'); return; }
+    setYrBusy(true);
+    const { data, error } = await supabase.from('fee_structure').insert(rows).select('id');
+    setYrBusy(false);
+    if (error) {
+      console.error('Creating next year fees failed:', error);
+      setYrMsg(error.code === '23505'
+        ? 'One of these fees already exists for next year, so nothing was created. Close this list and press "Show new amounts" again to see the current state.'
+        : (error.message || 'Could not create the fees.'));
+      return;
+    }
+    if ((data || []).length !== rows.length) { setYrMsg('Not all the fees were saved. You may not have permission to create fees. Nothing more was changed.'); loadStructures(); return; }
+    setYrLines(null);
+    setYrMsg(`✅ ${rows.length} fee${rows.length === 1 ? '' : 's'} created for ${nextYear}. Next: step 2, promote your students.`);
+    loadStructures();
+  }
+
+  async function saveYearChange() {
+    setYrMsg('');
+    const ups = changeUpdates(yrLines);
+    if (ups.length === 0) { setYrMsg('No amount has changed — tick a fee and check its new amount.'); return; }
+    if (!window.confirm(`Change the amount of ${ups.length} fee${ups.length === 1 ? '' : 's'} for ${thisYear.label}? Students who have already paid something on a fee keep their old amount. Use "Update dues" on each fee afterwards.`)) return;
+    setYrBusy(true);
+    let saved = 0;
+    for (const u of ups) {
+      const { data, error } = await supabase.from('fee_structure').update({ amount: u.amount }).eq('id', u.id).select('id');
+      if (error || !data || data.length !== 1) {
+        if (error) console.error('Changing fee amount failed:', error);
+        setYrBusy(false);
+        setYrMsg(`${saved} fee${saved === 1 ? '' : 's'} saved, then it stopped: ${error?.message || 'you may not have permission to change fees'}. Press "Show new amounts" to see where it stands.`);
+        loadStructures();
+        return;
+      }
+      saved += 1;
+    }
+    setYrBusy(false);
+    setYrLines(null);
+    setYrMsg(promoDone === true
+      ? `✅ ${saved} fee amount${saved === 1 ? '' : 's'} saved for ${thisYear.label}. Students were already promoted, so do not press "Update dues" on ${thisYear.label} fees without asking the Principal.`
+      : `✅ ${saved} fee amount${saved === 1 ? '' : 's'} saved for ${thisYear.label}. Now press "Update dues" on each of these fees to apply it to students who have not paid.`);
+    loadStructures();
+  }
+
+  async function bulkDues(dryRun) {
+    setYrMsg('');
+    if (!dryRun) {
+      const t = bulk?.totals;
+      if (!window.confirm(`Create ${t?.billed ?? 0} dues, ${currency(t?.total)} in total, for ${nextYear}? Students will see them straight away. There is no one-click undo for dues.`)) return;
+    }
+    setYrBusy(true);
+    const rows = [];
+    for (const s of nextFees) {
+      const { data, error } = await supabase.rpc('generate_fee_dues', { p_structure: s.id, p_dry_run: dryRun });
+      if (error) {
+        console.error('Next year dues failed:', error);
+        setYrBusy(false);
+        setYrMsg(`${s.fee_type}: ${error.message || 'could not work out the dues'}${rows.length ? `. ${rows.length} fee${rows.length === 1 ? ' was' : 's were'} already done before this.` : '.'}`);
+        if (!dryRun) { loadYearStatus(); loadGaps(); }
+        return;
+      }
+      rows.push({ id: s.id, name: s.fee_type, result: data });
+    }
+    const totals = rows.reduce((t, r) => ({
+      billed: t.billed + (r.result.billed || 0), total: t.total + Number(r.result.total || 0),
+      skipped: t.skipped + (r.result.skipped?.length || 0), kept: t.kept + (r.result.kept_paid || 0),
+    }), { billed: 0, total: 0, skipped: 0, kept: 0 });
+    setBulk({ phase: dryRun ? 'preview' : 'done', rows, totals });
+    setYrBusy(false);
+    if (!dryRun) { loadYearStatus(); loadGaps(); }
+  }
+
+  const previewStruct = preview ? structures.find((x) => x.id === preview.id) : null;
+  const previewRisk = preview && !preview.done ? feeDuesRisk({ feeYear: previewStruct?.academic_year, thisYear: thisYear.label, promotionDone: promoDone }) : '';
+  const stepsUnlocked = promoDone === true || movedOther;
+  const yrOk = yrMsg.startsWith('✅');
+  const yrInput = { ...S.input, width: 'auto', padding: '8px 10px', fontSize: 13 };
+  const yrBtn = (color) => ({ padding: '9px 14px', border: `1px solid ${color}55`, borderRadius: 8, background: 'transparent', color, cursor: 'pointer', fontSize: 13, fontFamily: 'inherit' });
+  const yrBadge = (done) => ({ width: 22, height: 22, borderRadius: 11, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, background: done ? '#6AAA90' : 'rgba(255,255,255,0.08)', color: done ? '#111113' : 'rgba(255,255,255,0.5)' });
+  const chip = (on) => ({ padding: '7px 12px', borderRadius: 16, border: `1px solid ${on ? '#E8A020' : 'rgba(255,255,255,0.12)'}`, background: on ? 'rgba(232,160,32,0.12)' : 'transparent', color: on ? '#E8A020' : 'rgba(255,255,255,0.55)', cursor: 'pointer', fontSize: 12, fontFamily: 'inherit' });
+
   const msgOk = message.startsWith('✅');
   const needsHostelSetup = (preview?.result?.skipped || []).some((x) => /room|sharing/i.test(x.reason));
   const needsDistanceSetup = (preview?.result?.skipped || []).some((x) => /distance|km/i.test(x.reason));
@@ -203,6 +346,211 @@ export default function ManageFeeStructure() {
             )}
           </div>
         )}
+
+        {/* New academic year: next year's fees, promotion, dues, skipped students -- in that order */}
+        <div style={{ ...S.card, border: '1px solid rgba(106,170,144,0.3)' }}>
+          <button onClick={() => setYrOpen((v) => !v)} aria-expanded={yrOpen}
+            style={{ background: 'none', border: 'none', color: '#6AAA90', fontSize: 13, fontWeight: 600, cursor: 'pointer', padding: 0, fontFamily: 'inherit', textAlign: 'left', width: '100%' }}>
+            📅 New academic year — {nextYear} {yrOpen ? '▲' : '▼'}
+          </button>
+          {!yrOpen && (
+            <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.4)', margin: '6px 0 0' }}>
+              Create next year's fees with a percent or amount change, promote students, and create the dues — in the right order. Also change this year's fees.
+            </p>
+          )}
+          {yrOpen && (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
+                <button onClick={() => switchYrMode('next')} style={chip(yrMode === 'next')}>Create {nextYear} fees</button>
+                <button onClick={() => switchYrMode('change')} style={chip(yrMode === 'change')}>Change {thisYear.label} fees</button>
+              </div>
+
+              {yrMsg && (
+                <div role="status" style={{ background: yrOk ? 'rgba(106,170,144,0.08)' : 'rgba(224,90,90,0.08)', border: `1px solid ${yrOk ? 'rgba(106,170,144,0.2)' : 'rgba(224,90,90,0.2)'}`, borderRadius: 10, padding: '10px 14px', marginBottom: 12, fontSize: 13, color: yrOk ? '#6AAA90' : '#E05A5A' }}>
+                  {yrMsg}
+                </div>
+              )}
+
+              {/* Step 1 (or the mid-year change) */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                {yrMode === 'next' && <span style={yrBadge(nextFees.length > 0)}>{nextFees.length > 0 ? '✓' : '1'}</span>}
+                <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: '#fff' }}>
+                  {yrMode === 'next' ? `Create ${nextYear} fees from ${thisYear.label}` : `Change the amount of ${thisYear.label} fees`}
+                </p>
+              </div>
+              {yrMode === 'next' && nextFees.length > 0 && (
+                <p style={{ fontSize: 12, color: '#6AAA90', margin: '0 0 8px' }}>{nextFees.length} fee{nextFees.length === 1 ? '' : 's'} already exist for {nextYear}.</p>
+              )}
+              {yrMode === 'change' && promoDone === true && (
+                <p style={{ fontSize: 12, color: '#E8A020', margin: '0 0 10px' }}>
+                  Students have already been promoted to {nextYear}. Do not press "Update dues" on {thisYear.label} fees now: students are in their new classes, so it would bill them {thisYear.label} fees of the new class.
+                </p>
+              )}
+              <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.4)', margin: '0 0 10px' }}>
+                {yrMode === 'next'
+                  ? `${thisYear.label} fees and dues are not changed. Hostel and transport fees are copied as they are — raise their rates on the Hostel and Transport screens.`
+                  : 'Only fixed-amount fees are listed. Students who have already paid something on a fee keep their old amount.'}
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+                <select aria-label="Change by" value={yrChange.mode} onChange={(e) => setYrChange((c) => ({ ...c, mode: e.target.value }))} style={{ ...yrInput, cursor: 'pointer' }}>
+                  <option value="percent">Percent (%)</option>
+                  <option value="amount">Amount (₹)</option>
+                </select>
+                <select aria-label="Increase or decrease" value={yrChange.direction} onChange={(e) => setYrChange((c) => ({ ...c, direction: e.target.value }))} style={{ ...yrInput, cursor: 'pointer' }}>
+                  <option value="increase">Increase</option>
+                  <option value="decrease">Decrease</option>
+                </select>
+                <input aria-label="Change value" inputMode="decimal" value={yrChange.value} placeholder={yrChange.mode === 'percent' ? 'e.g. 10' : 'e.g. 500'}
+                  onChange={(e) => setYrChange((c) => ({ ...c, value: e.target.value.replace(/[^0-9.]/g, '') }))} style={{ ...yrInput, width: 90 }} />
+                <select aria-label="Round to" value={yrChange.step} onChange={(e) => setYrChange((c) => ({ ...c, step: Number(e.target.value) }))} style={{ ...yrInput, cursor: 'pointer' }}>
+                  {ROUND_STEPS.map((n) => <option key={n} value={n}>Round to ₹{n}</option>)}
+                </select>
+                <button onClick={showNewAmounts} style={yrBtn('#E8A020')}>{yrLines ? 'Recalculate' : 'Show new amounts'}</button>
+              </div>
+              {yrLines && <p style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', margin: '0 0 8px' }}>Each new amount can be edited. "Recalculate" works them all out again and replaces your edits.</p>}
+
+              {yrLines && yrLines.length === 0 && (
+                <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.45)' }}>
+                  {yrMode === 'next' ? `There are no active fees for ${thisYear.label} to copy.` : `There are no fixed-amount fees for ${thisYear.label}.`}
+                </p>
+              )}
+
+              {yrLines && yrLines.length > 0 && (
+                <div>
+                  {yrLines.map((l, i) => {
+                    const problem = yrMode === 'next' ? lineProblem(l) : '';
+                    const exists = l.status === 'exists';
+                    return (
+                      <div key={l.sourceId || l.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid rgba(255,255,255,0.05)', opacity: exists ? 0.5 : 1 }}>
+                        <input type="checkbox" aria-label={`Include ${l.fee_type}`} checked={!!l.picked} disabled={exists} onChange={(e) => setYrLine(i, { picked: e.target.checked })} />
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <p style={{ margin: 0, fontSize: 13, color: '#fff' }}>{l.fee_type}</p>
+                          <p style={{ margin: '2px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.4)' }}>
+                            {l.className || 'All classes'}{exists ? ` · already exists for ${nextYear}` : ''}{yrMode === 'next' && !l.fixed ? ' · amount from the rate list' : ''}
+                          </p>
+                        </div>
+                        {(yrMode === 'change' || l.fixed) && !exists && (
+                          <>
+                            <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.45)', flexShrink: 0 }}>{currency(l.oldAmount)} →</span>
+                            <input aria-label={`New amount for ${l.fee_type}`} inputMode="numeric" value={l.newAmount}
+                              onChange={(e) => setYrLine(i, { newAmount: e.target.value.replace(/\D/g, ''), picked: true })}
+                              style={{ ...yrInput, width: 90, borderColor: problem ? 'rgba(224,90,90,0.6)' : 'rgba(255,255,255,0.1)' }} />
+                          </>
+                        )}
+                        {problem && <span style={{ fontSize: 11, color: '#E05A5A', flexShrink: 0 }}>{problem}</span>}
+                        {!problem && !exists && (yrMode === 'change' || l.fixed) && amountLooksOff(l.oldAmount, l.newAmount) && (
+                          <span style={{ fontSize: 11, color: '#E8A020', flexShrink: 0 }}>check: over 50% change</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div style={{ marginTop: 12 }}>
+                    {yrMode === 'next' ? (
+                      <button onClick={saveNextYearFees} disabled={yrBusy}
+                        style={{ width: '100%', padding: 11, border: 'none', borderRadius: 8, background: yrBusy ? 'rgba(255,255,255,0.08)' : '#6AAA90', color: '#111113', fontWeight: 700, cursor: yrBusy ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                        {yrBusy ? 'Creating...' : `Create ${yrLines.filter((l) => l.picked && l.status === 'new').length} fee${yrLines.filter((l) => l.picked && l.status === 'new').length === 1 ? '' : 's'} for ${nextYear}`}
+                      </button>
+                    ) : (
+                      <button onClick={saveYearChange} disabled={yrBusy}
+                        style={{ width: '100%', padding: 11, border: 'none', borderRadius: 8, background: yrBusy ? 'rgba(255,255,255,0.08)' : '#E8A020', color: '#111113', fontWeight: 700, cursor: yrBusy ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                        {yrBusy ? 'Saving...' : `Save ${changeUpdates(yrLines).length} new amount${changeUpdates(yrLines).length === 1 ? '' : 's'}`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {yrMode === 'next' && (
+                <div style={{ marginTop: 18, borderTop: '1px solid rgba(255,255,255,0.07)', paddingTop: 14 }}>
+                  {/* Step 2 */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 }}>
+                    <span style={yrBadge(promoDone === true)}>{promoDone === true ? '✓' : '2'}</span>
+                    <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: '#fff' }}>Promote students</p>
+                  </div>
+                  <p style={{ fontSize: 12, margin: '0 0 6px', color: promoDone === true ? '#6AAA90' : 'rgba(255,255,255,0.5)' }}>
+                    {promoDone === true && `Done — a promotion to ${nextYear} has been run.`}
+                    {promoDone === false && `Not done yet. Students must be moved to their new classes before next year's dues are created. Only the Principal can run a promotion.`}
+                    {promoDone === null && 'Could not check this right now. Open Promote Students to see.'}
+                  </p>
+                  {promoDone !== true && (
+                    <Link to="/school/promote-students" style={{ fontSize: 12, color: '#5A9ADF' }}>Open Promote Students →</Link>
+                  )}
+
+                  {/* Step 3 */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '16px 0 6px' }}>
+                    <span style={yrBadge(bulk?.phase === 'done')}>{bulk?.phase === 'done' ? '✓' : '3'}</span>
+                    <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: '#fff' }}>Create the dues for {nextYear}</p>
+                  </div>
+                  {nextFees.length === 0 ? (
+                    <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', margin: '0 0 6px' }}>Create next year's fees first (step 1).</p>
+                  ) : (
+                    <>
+                      {duesCount !== null && <p style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)', margin: '0 0 6px' }}>{duesCount} dues already exist for {nextYear}.</p>}
+                      {promoDone !== true && (
+                        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, color: 'rgba(255,255,255,0.6)', margin: '0 0 8px', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={movedOther} onChange={(e) => { setMovedOther(e.target.checked); setBulk(null); }} style={{ marginTop: 2 }} />
+                          <span>I moved the students to their new classes another way (not with Promote Students).</span>
+                        </label>
+                      )}
+                      {!stepsUnlocked && <p style={{ fontSize: 12, color: '#E8A020', margin: '0 0 8px' }}>Locked until students are promoted: dues are made by each student's current class.</p>}
+                      {concCount > 0 && <p style={{ fontSize: 12, color: '#E8A020', margin: '0 0 8px' }}>{concCount} active concession{concCount === 1 ? '' : 's'} will also apply to the {nextYear} dues (a concession is not tied to a year). Check them on the students' pages first.</p>}
+                      <p style={{ fontSize: 12, color: istToday() < nextYearInfo.start ? '#E8A020' : 'rgba(255,255,255,0.5)', margin: '0 0 8px' }}>
+                        {istToday() < nextYearInfo.start ? `The new year starts on ${fmtIstDate(nextYearInfo.start)}. ` : ''}Dues show straight away in Fee Collection, the parent view and Fee Analytics, so create them when {nextYear} begins. There is no one-click undo for dues.
+                      </p>
+                      {!bulk && (
+                        <button onClick={() => bulkDues(true)} disabled={!stepsUnlocked || yrBusy}
+                          style={{ ...yrBtn('#5A9ADF'), opacity: stepsUnlocked && !yrBusy ? 1 : 0.4, cursor: stepsUnlocked && !yrBusy ? 'pointer' : 'not-allowed' }}>
+                          {yrBusy ? 'Working out...' : `Preview dues for ${nextFees.length} fee${nextFees.length === 1 ? '' : 's'}`}
+                        </button>
+                      )}
+                      {bulk && (
+                        <div style={{ background: '#111113', borderRadius: 8, padding: 12 }}>
+                          <p style={{ margin: '0 0 8px', fontSize: 12, color: '#5A9ADF', fontWeight: 600 }}>{bulk.phase === 'done' ? 'Dues created' : 'Preview'} — {bulk.rows.length} fee{bulk.rows.length === 1 ? '' : 's'}</p>
+                          <p style={{ margin: '0 0 4px', fontSize: 13, color: '#fff' }}>
+                            {bulk.phase === 'done' ? 'Billed' : 'Will be billed'}: {bulk.totals.billed} due{bulk.totals.billed === 1 ? '' : 's'} · {currency(bulk.totals.total)} in total
+                          </p>
+                          <div style={{ margin: '8px 0' }}>
+                            {bulk.rows.map((r) => {
+                              const fs = structures.find((x) => x.id === r.id);
+                              return (
+                                <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 12, padding: '3px 0', color: 'rgba(255,255,255,0.7)' }}>
+                                  <span>{r.name}{fs?.classes?.class_name ? ` (${fs.classes.class_name})` : ''}</span>
+                                  <span style={{ flexShrink: 0 }}>{r.result.billed} student{r.result.billed === 1 ? '' : 's'} · {currency(r.result.total)}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          {bulk.totals.kept > 0 && <p style={{ margin: '0 0 4px', fontSize: 12, color: 'rgba(255,255,255,0.5)' }}>{bulk.totals.kept} already have a payment and are left as they are.</p>}
+                          {bulk.totals.skipped > 0 && <p style={{ margin: '0 0 4px', fontSize: 12, color: '#E8A020' }}>{bulk.totals.skipped} not billed — their amount cannot be worked out yet (see step 4).</p>}
+                          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                            <button onClick={() => setBulk(null)} style={{ ...yrBtn('rgba(255,255,255,0.6)'), flex: 1 }}>{bulk.phase === 'done' ? 'Close' : 'Not now'}</button>
+                            {bulk.phase === 'preview' && (
+                              <button onClick={() => bulkDues(false)} disabled={yrBusy || bulk.totals.billed === 0}
+                                style={{ flex: 2, padding: 10, border: 'none', borderRadius: 8, background: (yrBusy || bulk.totals.billed === 0) ? 'rgba(255,255,255,0.08)' : '#6AAA90', color: '#111113', fontWeight: 700, cursor: (yrBusy || bulk.totals.billed === 0) ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                                {yrBusy ? 'Creating...' : `Create ${bulk.totals.billed} due${bulk.totals.billed === 1 ? '' : 's'}`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Step 4 */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '16px 0 6px' }}>
+                    <span style={yrBadge(bulk?.phase === 'done' && gaps.length === 0)}>{bulk?.phase === 'done' && gaps.length === 0 ? '✓' : '4'}</span>
+                    <p style={{ margin: 0, fontSize: 13, fontWeight: 600, color: '#fff' }}>Check who was skipped</p>
+                  </div>
+                  <p style={{ fontSize: 12, margin: 0, color: gaps.length > 0 ? '#E8A020' : 'rgba(255,255,255,0.5)' }}>
+                    {gaps.length > 0
+                      ? `${gaps.length} student${gaps.length === 1 ? '' : 's'} need setup before hostel / transport fees can be worked out — see the orange warning above. Fix them, then press "Update dues" on that fee.`
+                      : 'Nobody is waiting for hostel or transport setup.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Create */}
         <div style={{ ...S.card, border: '1px solid rgba(232,160,32,0.3)' }}>
@@ -319,13 +667,28 @@ export default function ManageFeeStructure() {
               </div>
             )}
 
+            {previewRisk && (
+              <div style={{ background: 'rgba(224,90,90,0.07)', border: '1px solid rgba(224,90,90,0.3)', borderRadius: 8, padding: 10, margin: '8px 0' }}>
+                <p style={{ margin: '0 0 6px', fontSize: 12, fontWeight: 600, color: '#E05A5A' }}>Check before you continue</p>
+                <p style={{ margin: '0 0 8px', fontSize: 12, color: 'rgba(255,255,255,0.7)' }}>
+                  {previewRisk === 'past_year'
+                    ? `This fee is for ${previewStruct?.academic_year}, which has ended. Dues are made for each student's current class, so today's students would be billed at that year's rates.`
+                    : `Students have already been promoted to ${nextYear}. They are now in their new classes, so this would bill ${previewStruct?.academic_year} fees of the new class to them.`}
+                </p>
+                <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, color: 'rgba(255,255,255,0.75)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={riskTick} onChange={(e) => setRiskTick(e.target.checked)} style={{ marginTop: 2 }} />
+                  <span>I understand, and I want to create these dues.</span>
+                </label>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button onClick={() => setPreview(null)} style={{ flex: 1, padding: 10, border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, background: 'transparent', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
                 {preview.done ? 'Close' : 'Not now'}
               </button>
               {!preview.done && (
-                <button onClick={confirmGenerate} disabled={saving || preview.result.billed === 0}
-                  style={{ flex: 2, padding: 10, border: 'none', borderRadius: 8, background: (saving || preview.result.billed === 0) ? 'rgba(255,255,255,0.08)' : '#6AAA90', color: '#111113', fontWeight: 700, cursor: (saving || preview.result.billed === 0) ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
+                <button onClick={confirmGenerate} disabled={saving || preview.result.billed === 0 || (!!previewRisk && !riskTick)}
+                  style={{ flex: 2, padding: 10, border: 'none', borderRadius: 8, background: (saving || preview.result.billed === 0 || (!!previewRisk && !riskTick)) ? 'rgba(255,255,255,0.08)' : '#6AAA90', color: '#111113', fontWeight: 700, cursor: (saving || preview.result.billed === 0 || (!!previewRisk && !riskTick)) ? 'not-allowed' : 'pointer', fontSize: 13, fontFamily: 'inherit' }}>
                   {saving ? 'Generating...' : `Generate dues for ${preview.result.billed} student${preview.result.billed === 1 ? '' : 's'}`}
                 </button>
               )}
