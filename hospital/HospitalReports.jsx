@@ -18,6 +18,11 @@
 //   - Cancelled bills             : NEW — who cancelled which bill, when and why.
 //   - Revenue by service type     : NEW — billed amount per kind of service (consultation, lab, bed charges ...).
 // A report whose database script has not been run yet says so instead of showing wrong numbers.
+// Money checks (needs fix_hospital_bill_checks.sql):
+//   - Collections: a bill stays in the day it was entered; when it is cancelled later its cash is taken off on the
+//     day of cancellation ("Cancelled bills", a minus), so earlier days never change. On a bill with a scheme /
+//     insurance cover, the patient's own share is counted as received (its own row); the covered part is a claim.
+//   - Discounts given (principal / doctor only): every discount on a paid bill, with the reason and who gave it.
 // Mirrors school/ReportsSearchIdCards.jsx's ReportEngine structure —
 // same catalog/lock-by-tier pattern, same print-safe CSS, same fix
 // for the "print to see all" bug (all rows always in the DOM, screen
@@ -58,6 +63,7 @@ const REPORT_CATALOG = [
   { id: 'claims',           name: 'Scheme / insurance claims',    tier: 'standard', icon: '🏷️', params: ['dateRange', 'claimStatus', 'claimScheme'] },
   { id: 'cancelled_bills',  name: 'Cancelled bills',              tier: 'standard', icon: '🚫', params: ['dateRange'] },
   { id: 'revenue_by_service', name: 'Revenue by service type',    tier: 'standard', icon: '🧮', params: ['dateRange'] },
+  { id: 'discounts_given',  name: 'Discounts given',              tier: 'standard', icon: '🎁', params: ['dateRange'] },
   { id: 'monthly_revenue_trend', name: 'Monthly revenue trend',      tier: 'standard', icon: '📈', params: ['financialYear'] },
   { id: 'opd_appointment_engagement', name: 'OPD appointment engagement', tier: 'standard', icon: '📅', params: ['doctor', 'dateRange'] },
   { id: 'avg_length_of_stay', name: 'Average IPD length of stay',    tier: 'standard', icon: '⏱️', params: ['dateRange'] },
@@ -101,7 +107,8 @@ const REPORT_HINTS = {
   revenue_by_service: 'Paid bills in the chosen dates (by the day the bill was entered; blank = last 30 days), split by the service type of each bill line, with GST. “Discount given” is worked out from the bills. The total is the billed amount (patient pays + covered by scheme).',
   bed_occupancy: 'Beds as of now (not a past date). “On hold” = reserved or out of service and not occupied.',
   ipd_deposits: 'Admissions that took a deposit in the chosen dates (blank = all). Amounts are the position today: paid, refunded, used on bills, and still in hand. Ward = the ward the patient is in now.',
-  collections: 'Money actually received, by the day it was entered: the part of each paid bill paid at billing (a deposit paid earlier is not counted again) + deposits taken − deposits refunded. Bills paid under a scheme or insurance are listed apart — that money arrives later as a claim. Dates blank = today.',
+  discounts_given: 'Discounts given on paid bills entered in the chosen dates (blank = last 30 days), with the reason and who gave each one. Cancelled bills are left out. Only the principal and doctors see this report.',
+  collections: 'Money actually received, by the day it was entered: the part of each bill paid at billing (a deposit paid earlier is not counted again) + deposits taken − deposits refunded. A bill stays in the day it was entered; if it is cancelled later, its cash is taken off as “Cancelled bills” on the day it was cancelled. On a scheme or insurance bill the patient’s own share counts as received; the covered part arrives later as a claim. Dates blank = today.',
 };
 // Notes printed at the bottom of each report (and shown under it on screen): how the figures are
 // worked out, so a printed sheet can be understood without the screen.
@@ -122,13 +129,14 @@ const REPORT_NOTES = {
   revenue_by_mode: ['Paid bills only; cancelled bills are left out. Billed = Patient paid + Covered by scheme.', 'Covered by scheme is claimed from the scheme / insurer, not collected at the counter.', 'Patient paid is the bill amount, including any part already paid earlier as a deposit; see Collections for money actually received.'],
   abha_linked: ['All registered patients. Linked = ABHA number linked.'],
   ipd_deposits: ['Admissions that took a deposit in the chosen dates (blank = all). Amounts are the position at the time of printing.', 'In hand = deposit paid − refunded − used on bills. A deposit used on a cancelled bill goes back into In hand.', 'Ward (now) = the ward the patient is in at present.'],
-  collections: ['Money actually received, by the day it was entered: the part of each paid bill paid at billing + deposits taken − deposits refunded. Dates left blank mean today.', 'A deposit paid earlier and used on a bill is not counted again.', 'Bills paid under a scheme or insurance are shown apart: that money arrives later as a claim and is not in the total.', 'Cash returned to a patient for a cancelled bill is not included.'],
+  collections: ['Money actually received, by the day it was entered: the part of each bill paid at billing + deposits taken − deposits refunded. Dates left blank mean today.', 'A bill stays in the day it was entered. If it is cancelled later, the cash it brought in is taken off on the day of cancellation (Cancelled bills, shown as a minus), so earlier days never change.', 'A deposit paid earlier and used on a bill is not counted again.', 'On a bill with a scheme or insurance cover, the patient’s own share is received money; how it was paid is not recorded, so it has its own row. The covered part arrives later as a claim and is not in the total.', 'Older bills paid wholly under a scheme or insurance (nothing marked covered) are shown apart: that money arrives later as a claim and is not in the total.', 'Cancelling a bill takes its cash off the total; any cash actually handed back to the patient is not recorded in the system.'],
+  discounts_given: ['Discounts given on paid bills entered in the chosen dates (blank = last 30 days); cancelled bills are left out.', 'Before discount = what the patient would have paid after any scheme cover; Patient paid = the bill amount (it includes any part already paid as a deposit).', 'Given by is the login that saved the bill. Bills made before discounts were recorded do not appear here.'],
   claims: ['Covered amounts of bills (the part claimed from PMJAY / Aarogyasri / insurance), by bill date. Cancelled bills are left out.', 'Pending first, oldest first. Days pending = days since the bill date. Received claims show the date and reference noted when received.', 'The bill records how it was paid, not which scheme the covered part goes to; “Not specified” = paid Cash / UPI / Card with some lines covered.'],
   cancelled_bills: ['Bills cancelled in the chosen dates (by cancellation date); blank = all.', 'Bill amount = patient pays + covered by scheme. Deposit returned = deposit used on the bill, which goes back to the patient’s deposit in hand.'],
   revenue_by_service: ['Paid bills in the chosen dates (blank = last 30 days), by the service type of each bill line. Total = Before GST + GST − Discount given.', 'Discount given is worked out from the bills (lines − covered by scheme − patient pays). Not itemised = older bills without lines.', 'Total (billed) = patient pays + covered by scheme.'],
 };
 // Reports that carry money get Prepared by / Checked by / Authorised signatory lines when printed.
-const SIGNATURE_REPORTS = ['monthly_revenue_trend', 'revenue_by_mode', 'ipd_deposits', 'collections', 'claims', 'cancelled_bills', 'revenue_by_service'];
+const SIGNATURE_REPORTS = ['monthly_revenue_trend', 'revenue_by_mode', 'ipd_deposits', 'collections', 'claims', 'cancelled_bills', 'revenue_by_service', 'discounts_given'];
 // A row that only totals or explains (TOTAL, scheme note, discount) is not a record.
 const isRecordRow = (r) => !r.isTotal && !r.isNote && !r.isDiscount;
 const isMissingObject = (e) => ['42P01', 'PGRST205', '42883', 'PGRST202'].includes(e?.code);
@@ -385,26 +393,45 @@ async function runReportQuery(reportId, appId, extraFilters) {
       return { data: rows, columns: cols };
     }
     case 'collections': {
-      const cols = ['S.No', 'Payment mode', 'Bills', 'Received on bills', 'Deposits taken', 'Deposits refunded', 'Net received', 'Remarks'];
+      const cols = ['S.No', 'Payment mode', 'Bills', 'Received on bills', 'Cancelled bills', 'Deposits taken', 'Deposits refunded', 'Net received', 'Remarks'];
+      const notSetUp = new Error('Bill cancellation records are not set up in the database yet — ask for the billing-controls script (fix_hospital_billing_controls.sql) to be run first.');
       // Blank dates = today; only "from" = from that day to today; only "to" = that one day.
       const to = extraFilters?.date_to || today;
       const from = extraFilters?.date_from || to;
       const mode = extraFilters?.payment_mode || '';
       const inRange = { date_from: from, date_to: to };
 
+      // Bills entered in the chosen dates, cancelled ones included: the money came in that day and stays in that day's figures.
       const billSelect = (withDeposit) => () => {
         let q = supabase.from('billing_invoices')
-          .select(withDeposit ? 'id, payment_mode, total_amount, deposit_applied, created_at' : 'id, payment_mode, total_amount, created_at')
-          .eq('app_id', appId).eq('status', 'paid');
+          .select(`id, status, payment_mode, total_amount, covered_amount, ${withDeposit ? 'deposit_applied, ' : ''}created_at`)
+          .eq('app_id', appId).in('status', ['paid', 'cancelled']);
         if (mode) q = q.eq('payment_mode', mode);
         return applyRange(q, 'created_at', inRange, true).order('created_at').order('id');
       };
+      // Bills cancelled in the chosen dates (whenever they were entered): their cash comes off on the day of cancellation.
+      const cancelSelect = (withDeposit) => () => {
+        let q = supabase.from('billing_invoices')
+          .select(`id, payment_mode, total_amount, covered_amount, ${withDeposit ? 'deposit_applied, ' : ''}cancelled_at`)
+          .eq('app_id', appId).eq('status', 'cancelled');
+        if (mode) q = q.eq('payment_mode', mode);
+        return applyRange(q, 'cancelled_at', inRange, true).order('cancelled_at').order('id');
+      };
       let bills;
+      let cancelled;
       try {
-        bills = await fetchAllRows(billSelect(true));
+        try {
+          bills = await fetchAllRows(billSelect(true));
+          cancelled = await fetchAllRows(cancelSelect(true));
+        } catch (e) {
+          if (e?.code !== '42703') throw e;
+          // deposits script not run: no deposit adjustment on bills
+          bills = await fetchAllRows(billSelect(false));
+          cancelled = await fetchAllRows(cancelSelect(false));
+        }
       } catch (e) {
-        if (e?.code !== '42703') throw e;
-        bills = await fetchAllRows(billSelect(false)); // deposits script not run: no deposit adjustment on bills
+        if (e?.code === '42703') throw notSetUp;
+        throw e;
       }
       let money = [];
       try {
@@ -418,16 +445,33 @@ async function runReportQuery(reportId, appId, extraFilters) {
         if (!isMissingObject(e)) throw e; // deposits not set up: nothing to add
       }
 
+      const SHARE = 'Patient share on scheme bills (mode not recorded)';
       const by = {};
-      const slot = (m) => (by[m] = by[m] || { bills: 0, billsAmt: 0, taken: 0, refunded: 0 });
+      const slot = (m) => (by[m] = by[m] || { bills: 0, billsAmt: 0, cancelled: 0, taken: 0, refunded: 0 });
       let schemeBills = 0, schemeAmt = 0;
-      bills.forEach((b) => {
+      const cashOf = (b) => Math.max(0, Number(b.total_amount || 0) - Number(b.deposit_applied || 0));
+      // Which row a bill belongs to. A scheme / insurance bill with a covered amount: the patient's own share
+      // is money received, but how it was paid is not recorded, so it has its own row. A scheme-mode bill with
+      // nothing covered is the older way of billing (the whole bill is claimed later): null = not cash.
+      const rowFor = (b) => {
         const m = b.payment_mode || 'Unknown';
-        const cash = Math.max(0, Number(b.total_amount || 0) - Number(b.deposit_applied || 0));
-        if (SCHEME_MODES.includes(m)) { schemeBills += 1; schemeAmt += cash; return; }
-        const s = slot(m);
+        if (SCHEME_MODES.includes(m)) return Number(b.covered_amount || 0) > 0 ? SHARE : null;
+        return m;
+      };
+      bills.forEach((b) => {
+        const key = rowFor(b);
+        if (key === null) {
+          if (b.status === 'paid') { schemeBills += 1; schemeAmt += cashOf(b); }
+          return;
+        }
+        const s = slot(key);
         s.bills += 1;
-        s.billsAmt += cash;
+        s.billsAmt += cashOf(b);
+      });
+      cancelled.forEach((b) => {
+        const key = rowFor(b);
+        if (key === null) return;
+        slot(key).cancelled += cashOf(b);
       });
       money.forEach((d) => {
         const s = slot(d.payment_mode || 'Unknown');
@@ -435,16 +479,16 @@ async function runReportQuery(reportId, appId, extraFilters) {
       });
       const rows = Object.entries(by)
         .map(([m, v]) => ({
-          id: m, mode: m, bills: v.bills, billsAmt: r2(v.billsAmt), taken: r2(v.taken), refunded: r2(v.refunded),
-          net: r2(v.billsAmt + v.taken - v.refunded),
+          id: m, mode: m, bills: v.bills, billsAmt: r2(v.billsAmt), cancelled: r2(v.cancelled), taken: r2(v.taken), refunded: r2(v.refunded),
+          net: r2(v.billsAmt - v.cancelled + v.taken - v.refunded),
         }))
         .sort((a, b) => b.net - a.net || a.mode.localeCompare(b.mode));
       if (rows.length > 1) {
         const sum = (k) => r2(rows.reduce((s2, r) => s2 + r[k], 0));
-        rows.push({ id: '__total__', isTotal: true, mode: 'TOTAL', bills: sum('bills'), billsAmt: sum('billsAmt'), taken: sum('taken'), refunded: sum('refunded'), net: sum('net') });
+        rows.push({ id: '__total__', isTotal: true, mode: 'TOTAL', bills: sum('bills'), billsAmt: sum('billsAmt'), cancelled: sum('cancelled'), taken: sum('taken'), refunded: sum('refunded'), net: sum('net') });
       }
       if (schemeBills > 0) {
-        rows.push({ id: '__scheme__', isNote: true, mode: 'Scheme / insurance bills (claimed later — not cash)', bills: schemeBills, billsAmt: r2(schemeAmt) });
+        rows.push({ id: '__scheme__', isNote: true, mode: 'Older scheme / insurance bills (claimed later — not cash)', bills: schemeBills, billsAmt: r2(schemeAmt) });
       }
       return {
         data: rows, columns: cols,
@@ -677,6 +721,42 @@ async function runReportQuery(reportId, appId, extraFilters) {
         rows.push({ id: '__total__', isTotal: true, invoice_no: 'TOTAL', amount: r2(rows.reduce((s2, r) => s2 + r.amount, 0)), deposit_returned: r2(rows.reduce((s2, r) => s2 + r.deposit_returned, 0)) });
       }
       return { data: rows, columns: cols };
+    }
+    case 'discounts_given': {
+      const cols = ['S.No', 'Invoice', 'Patient', 'UID', 'Bill date', 'Given by', 'Reason', 'Before discount', 'Discount', 'Patient paid', 'Remarks'];
+      const notSetUp = new Error('Discount records are not set up in the database yet — ask for the bill-checks script (fix_hospital_bill_checks.sql) to be run first.');
+      // Blank dates = the last 30 days. By the day the bill was entered (Indian time).
+      const to = extraFilters?.date_to || today;
+      const from = extraFilters?.date_from || addDays(to, -29);
+      let data;
+      try {
+        data = await fetchAllRows(() => applyRange(
+          supabase.from('billing_invoices')
+            .select('id, invoice_no, invoice_date, created_at, total_amount, discount_amount, discount_reason, discount_by, patients(full_name, patient_uid)')
+            .eq('app_id', appId).eq('status', 'paid').gt('discount_amount', 0),
+          'created_at', { date_from: from, date_to: to }, true).order('created_at', { ascending: false }).order('id'));
+      } catch (e) {
+        if (e?.code === '42703') throw notSetUp;
+        throw e;
+      }
+      // who gave it: the bill keeps the login id of that person (a failure only leaves the name blank)
+      const staffName = {};
+      const staffIds = [...new Set(data.map((b) => b.discount_by).filter(Boolean))];
+      for (let i = 0; i < staffIds.length; i += 150) {
+        const { data: u, error: uErr } = await supabase.from('users').select('auth_id, full_name').in('auth_id', staffIds.slice(i, i + 150));
+        if (uErr) { console.error('Loading staff names failed:', uErr); break; }
+        (u || []).forEach((x) => { staffName[x.auth_id] = x.full_name; });
+      }
+      const rows = data.map((b) => ({
+        id: b.id, invoice_no: b.invoice_no || '—', patient: b.patients?.full_name || '—', uid: b.patients?.patient_uid || '',
+        invoice_date: b.invoice_date, by: b.discount_by ? (staffName[b.discount_by] || '—') : '—', reason: b.discount_reason || '—',
+        before: r2(Number(b.total_amount || 0) + Number(b.discount_amount || 0)), discount: r2(b.discount_amount), paid: r2(b.total_amount),
+      }));
+      if (rows.length > 1) {
+        const sum = (k) => r2(rows.reduce((s2, r) => s2 + r[k], 0));
+        rows.push({ id: '__total__', isTotal: true, invoice_no: 'TOTAL', before: sum('before'), discount: sum('discount'), paid: sum('paid') });
+      }
+      return { data: rows, columns: cols, filterLabel: `Entered ${from} to ${to}` };
     }
     case 'revenue_by_service': {
       // Each bill line has a service type; line amount = quantity × price (+ GST). A bill's discount is
@@ -1288,6 +1368,21 @@ export function HospitalReports({ userTier = 'basic' }) {
                             <td style={{ padding: '8px 8px' }}>{row.isTotal ? null : <ReportRemark reportId="cancelled_bills" rowKey={row.id} />}</td>
                           </>
                         )}
+                        {result.report.id === 'discounts_given' && (
+                          <>
+                            <td style={{ padding: '8px 0', color: 'rgba(255,255,255,0.35)' }}>{row.isTotal ? '' : i + 1}</td>
+                            <td style={{ padding: '8px 8px', color: '#fff', fontWeight: row.isTotal ? 700 : 400 }}>{row.invoice_no}</td>
+                            <td style={{ padding: '8px 8px', color: '#fff' }}>{row.patient}</td>
+                            <td style={{ padding: '8px 8px', color: 'rgba(255,255,255,0.4)' }}>{row.uid}</td>
+                            <td style={{ padding: '8px 8px', color: 'rgba(255,255,255,0.4)' }}>{row.invoice_date}</td>
+                            <td style={{ padding: '8px 8px', color: 'rgba(255,255,255,0.4)' }}>{row.by}</td>
+                            <td style={{ padding: '8px 8px', color: '#E8A020' }}>{row.reason}</td>
+                            <td style={{ padding: '8px 8px', color: 'rgba(255,255,255,0.4)', fontWeight: row.isTotal ? 700 : 400 }}>{rupee(row.before)}</td>
+                            <td style={{ padding: '8px 8px', color: '#E8A020', fontWeight: row.isTotal ? 700 : 600 }}>{rupee(row.discount)}</td>
+                            <td style={{ padding: '8px 0', color: '#6AAA90', fontWeight: row.isTotal ? 700 : 600 }}>{rupee(row.paid)}</td>
+                            <td style={{ padding: '8px 8px' }}>{row.isTotal ? null : <ReportRemark reportId="discounts_given" rowKey={row.id} />}</td>
+                          </>
+                        )}
                         {result.report.id === 'revenue_by_service' && (
                           <>
                             <td style={{ padding: '8px 0', color: 'rgba(255,255,255,0.35)' }}>{row.isTotal || row.isDiscount || row.id === '__plain__' ? '' : i + 1}</td>
@@ -1306,6 +1401,7 @@ export function HospitalReports({ userTier = 'basic' }) {
                             <td style={{ padding: '8px 8px', color: row.isNote ? 'rgba(255,255,255,0.45)' : '#fff', fontWeight: row.isTotal ? 700 : 400 }}>{row.mode}</td>
                             <td style={{ padding: '8px 8px', color: 'rgba(255,255,255,0.4)', fontWeight: row.isTotal ? 700 : 400 }}>{row.bills}</td>
                             <td style={{ padding: '8px 8px', color: row.isNote ? 'rgba(255,255,255,0.45)' : '#fff', fontWeight: row.isTotal ? 700 : 400 }}>{rupee(row.billsAmt)}</td>
+                            <td style={{ padding: '8px 8px', color: '#E05A5A', fontWeight: row.isTotal ? 700 : 400 }}>{row.isNote ? '—' : (row.cancelled > 0 ? `−${rupee(row.cancelled)}` : rupee(0))}</td>
                             <td style={{ padding: '8px 8px', color: '#5A9ADF', fontWeight: row.isTotal ? 700 : 400 }}>{row.isNote ? '—' : rupee(row.taken)}</td>
                             <td style={{ padding: '8px 8px', color: '#E05A5A', fontWeight: row.isTotal ? 700 : 400 }}>{row.isNote ? '—' : rupee(row.refunded)}</td>
                             <td style={{ padding: '8px 0', color: '#6AAA90', fontWeight: row.isTotal ? 700 : 600 }}>{row.isNote ? '—' : rupee(row.net)}</td>

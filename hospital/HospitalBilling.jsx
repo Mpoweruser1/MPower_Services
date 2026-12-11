@@ -2,6 +2,9 @@
 // Deposit: for the chosen admission the deposit in hand is shown (DepositBox) and can be used on the bill;
 // the bill keeps its full amount, the deposit is the part already paid. Needs fix_hospital_deposits.sql;
 // without it no deposit is shown and bills are made as before.
+// Bill checks (needs fix_hospital_bill_checks.sql): only principal, doctor, billing clerk and receptionist make bills;
+// a discount is given by the principal or a doctor with a reason, and is saved on the bill; the invoice date is
+// today for everyone except the principal / doctor. The database enforces all of this; the screen explains it up front.
 import React, { useState, useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
@@ -26,6 +29,9 @@ const PAYMENT_MODES = ['Cash', 'UPI', 'Card', 'Insurance', 'Aarogyasri', 'PMJAY'
 const SERVICE_TYPES = ['Consultation', 'Lab test', 'Medicines', 'Procedure', 'Bed charges', 'Nursing', 'X-Ray / Scan', 'Other'];
 const GST_RATES     = [0, 5, 12, 18];
 const SCHEME_MODES  = ['Insurance', 'Aarogyasri', 'PMJAY'];
+// Roles that may make a bill, and the ones that may also give a discount / use an earlier date (same as the database).
+const BILLING_ROLES = ['principal', 'doctor', 'billing_clerk', 'receptionist'];
+const OWNER_ROLES   = ['principal', 'doctor'];
 
 // Price list (set up on the Price list screen) → the service type shown on a bill line.
 const CATEGORY_TO_SERVICE = { room: 'Bed charges', daily_extra: 'Other', consultation: 'Consultation', lab: 'Lab test', procedure: 'Procedure', other: 'Other' };
@@ -88,6 +94,7 @@ export default function HospitalBilling() {
   // data, not session data), so it's fetched here on mount.
   const [branchUpiId, setBranchUpiId] = useState('');
   const [discountAmt, setDiscountAmt] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
   const [invoiceDate, setInvoiceDate] = useState(istToday());
   // deposit of the chosen admission: what DepositBox last reported, whether it is used on this bill
   // (null = not chosen yet: used when there is some in hand), and a typed amount ('' = as much as fits)
@@ -316,7 +323,8 @@ export default function HospitalBilling() {
   const coveredAmount = round2(items.filter((i) => i.covered).reduce((sum, item) => sum + lineBase(item) + lineGst(item), 0));
   const patientGross  = round2(subtotal + totalGst - coveredAmount);
 
-  const discount     = Math.max(0, Number(discountAmt) || 0);
+  // To whole paise, so the total shown, the total saved and the discount saved all agree.
+  const discount     = round2(Math.max(0, Number(discountAmt) || 0));
   const totalAmount  = Math.max(0, round2(patientGross - discount));
 
   // The deposit used on this bill. The bill keeps its full amount; the deposit is the part already paid.
@@ -327,13 +335,21 @@ export default function HospitalBilling() {
     ? round2(depositTyped ? (Number(depositAmt) || 0) : Math.min(depositInHand, totalAmount))
     : 0;
   const payNow        = Math.max(0, round2(totalAmount - depositUse));
-  const isOwner       = ['principal', 'doctor'].includes(tenant?.role);
+  const isOwner       = OWNER_ROLES.includes(tenant?.role);
+  // A role that is not on the list cannot make a bill (the database refuses it too). While the role is
+  // still unknown nothing is blocked here; the database decides.
+  const roleKnown     = !!tenant?.role;
+  const canBill       = !roleKnown || BILLING_ROLES.includes(tenant.role);
+  // Everyone except the principal / doctor bills with today's date (read at the moment of saving, so a screen left
+  // open past midnight still saves with the right day).
+  const billDate      = isOwner ? invoiceDate : istToday();
   const pickedAdmission = admissions.find((a) => a.id === admissionId);
 
   async function generateBill() {
     setSubmitError('');
 
     if (!selectedPatient) { setSubmitError('Please select a patient first.'); return; }
+    if (!canBill) { setSubmitError('Your role cannot make a bill. Ask the principal or a doctor.'); return; }
 
     // Validate all items
     const allItemErrors = items.map((item) => validateItem(item));
@@ -350,13 +366,16 @@ export default function HospitalBilling() {
       setSubmitError('Discount cannot be more than the amount payable by the patient.');
       return;
     }
+    // A discount: only the principal or a doctor, and always with a reason (the database checks both).
+    if (discount > 0 && !isOwner) { setSubmitError('Only the principal or a doctor can give a discount.'); return; }
+    if (discount > 0 && discountReason.trim().length < 5) { setSubmitError('Enter the reason for the discount (at least 5 characters).'); return; }
 
     if (depositWanted && depositInHand > 0 && depositTyped && !(Number(depositAmt) > 0)) { setSubmitError('Enter the deposit amount to use, or untick "Use the deposit".'); return; }
     if (depositUse > depositInHand) { setSubmitError(`Only ${money(depositInHand)} is in the deposit.`); return; }
     if (depositUse > totalAmount) { setSubmitError('The deposit used cannot be more than the bill amount.'); return; }
 
-    if (!invoiceDate) { setSubmitError('Select the invoice date.'); return; }
-    if (invoiceDate > istToday()) { setSubmitError('The invoice date cannot be in the future.'); return; }
+    if (!billDate) { setSubmitError('Select the invoice date.'); return; }
+    if (billDate > istToday()) { setSubmitError('The invoice date cannot be in the future.'); return; }
 
     // A scheme / insurance payment mode with nothing marked as covered would be saved as a
     // bill the patient paid in full — usually a forgotten tick.
@@ -383,6 +402,9 @@ export default function HospitalBilling() {
 
   async function createInvoiceRecord() {
     setSaving(true);
+    // Read the day again now: a screen left open past midnight must not save yesterday's date.
+    const saveDate = isOwner ? invoiceDate : istToday();
+    const discountSaved = round2(discount);
 
     // The invoice number is given by the database (one running series per hospital per
     // financial year), so it is not sent from here.
@@ -392,11 +414,14 @@ export default function HospitalBilling() {
         app_id:       tenant.appId,
         branch_id:    tenant.branchId || null,
         patient_id:   selectedPatient.id,
-        invoice_date: invoiceDate,
+        invoice_date: saveDate,
         line_items:   items,
         gst_amount:   totalGst,
         total_amount: totalAmount,
         covered_amount: coveredAmount,
+        // The discount is saved on the bill, with the reason (the database checks who may give it and the totals).
+        discount_amount: discountSaved,
+        discount_reason: discountSaved > 0 ? discountReason.trim() : null,
         // Only set when this bill really carries the admission's room charges,
         // so the "already billed" warning is about room charges specifically.
         admission_id: items.some((i) => i.source === 'room') ? admissionId : null,
@@ -424,10 +449,9 @@ export default function HospitalBilling() {
       });
     }
 
-    // billing_invoices has no subtotal / discount columns — they are merged in from the
-    // values worked out above for the printout. (The Bills tab works them out again from
-    // the saved lines, GST and amounts.)
-    setInvoice({ ...inv, patient: selectedPatient, subtotal, discount, covered_amount: coveredAmount, invoice_date: invoiceDate, deposit_applied: depositUse });
+    // billing_invoices has no subtotal column — it is merged in from the values worked out
+    // above for the printout. (The Bills tab works it out again from the saved lines, GST and amounts.)
+    setInvoice({ ...inv, patient: selectedPatient, subtotal, discount, covered_amount: coveredAmount, invoice_date: saveDate, deposit_applied: depositUse });
     setDepositLeft(round2(depositInHand - depositUse));
     setDepKey((k) => k + 1);
     setSaving(false);
@@ -438,6 +462,7 @@ export default function HospitalBilling() {
     setItems([{ ...EMPTY_ITEM }]);
     setItemErrors([{}]);
     setDiscountAmt('');
+    setDiscountReason('');
     setInvoiceDate(istToday());
     setSubmitError('');
     setUseDeposit(null);
@@ -695,20 +720,40 @@ export default function HospitalBilling() {
                     }}
                     placeholder="0"
                     inputMode="numeric"
-                    style={S.input(discount > patientGross)}
+                    disabled={!isOwner}
+                    style={{ ...S.input(discount > patientGross), ...(isOwner ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}
                   />
                   {discount > patientGross && (
                     <p style={S.fieldErr}>⚠ Discount cannot exceed the amount payable by the patient</p>
                   )}
+                  {!isOwner && (
+                    <p style={{ margin: '4px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.35)' }}>Only the principal or a doctor can give a discount.</p>
+                  )}
                 </div>
               </div>
 
+              {isOwner && discount > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <label htmlFor="billing-discount-reason" style={S.label}>Reason for the discount</label>
+                  <input id="billing-discount-reason" name="billing-discount-reason"
+                    value={discountReason} maxLength={200}
+                    onChange={(e) => setDiscountReason(e.target.value)}
+                    placeholder="e.g. Staff family member, charity case"
+                    style={S.input(discountReason.trim().length < 5)} />
+                  <p style={{ margin: '4px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.35)' }}>Required (at least 5 characters). It is saved on the bill, together with your login.</p>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="billing-invoice-date" style={S.label}>Invoice date</label>
-                <input id="billing-invoice-date" name="billing-invoice-date" type="date" value={invoiceDate}
+                <input id="billing-invoice-date" name="billing-invoice-date" type="date" value={billDate}
                   max={istToday()}
+                  disabled={!isOwner}
                   onChange={(e) => setInvoiceDate(e.target.value)}
-                  style={{ ...S.input(false), width: 'auto' }} />
+                  style={{ ...S.input(false), width: 'auto', ...(isOwner ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }} />
+                {!isOwner && (
+                  <p style={{ margin: '4px 0 0', fontSize: 11, color: 'rgba(255,255,255,0.35)' }}>Bills are dated today. Only the principal or a doctor can use an earlier date.</p>
+                )}
               </div>
 
               {depositInHand > 0 && (
@@ -766,14 +811,20 @@ export default function HospitalBilling() {
               )}
             </div>
 
+            {!canBill && (
+              <div role="alert" style={{ background: 'rgba(224,90,90,0.08)', border: '1px solid rgba(224,90,90,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 14, fontSize: 13, color: '#E05A5A' }}>
+                ⚠️ Your role cannot make a bill. Ask the principal, a doctor, the billing clerk or the receptionist.
+              </div>
+            )}
+
             {submitError && (
               <div style={{ background: 'rgba(224,90,90,0.08)', border: '1px solid rgba(224,90,90,0.2)', borderRadius: 10, padding: '10px 14px', marginBottom: 14, fontSize: 13, color: '#E05A5A' }}>
                 ⚠️ {submitError}
               </div>
             )}
 
-            <button onClick={generateBill} disabled={saving || !selectedPatient}
-              style={{ width: '100%', padding: 14, background: saving || !selectedPatient ? 'rgba(255,255,255,0.08)' : '#E8A020', color: saving || !selectedPatient ? 'rgba(255,255,255,0.3)' : '#111113', border: 'none', borderRadius: 10, fontSize: 14, fontWeight: 700, cursor: saving || !selectedPatient ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
+            <button onClick={generateBill} disabled={saving || !selectedPatient || !canBill}
+              style={{ width: '100%', padding: 14, background: saving || !selectedPatient || !canBill ? 'rgba(255,255,255,0.08)' : '#E8A020', color: saving || !selectedPatient || !canBill ? 'rgba(255,255,255,0.3)' : '#111113', border: 'none', borderRadius: 10, fontSize: 14, fontWeight: 700, cursor: saving || !selectedPatient || !canBill ? 'not-allowed' : 'pointer', fontFamily: 'inherit' }}>
               {saving ? 'Generating...' : `🧾 Generate invoice — ₹${totalAmount.toLocaleString('en-IN')}`}
             </button>
           </>

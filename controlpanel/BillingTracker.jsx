@@ -1,4 +1,9 @@
 // controlpanel/BillingTracker.jsx — FINAL
+// 11 Dec 2026: every "today", "this month" and "overdue" decision now uses
+// Indian time (IST). Before, these used UTC, so between midnight and 5:30 am
+// IST the invoice month, due date, paid date and "collected this month" came
+// out a day (or month) behind, and an invoice showed Overdue all day on its
+// own due date. Nothing else in this file changed.
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useTenant } from '../context/TenantContext';
@@ -18,6 +23,19 @@ const PAYMENT_STATUS = {
   pending: { color: '#E8A020', bg: 'rgba(232,160,32,0.12)',  label: 'Pending' },
   overdue: { color: '#E05A5A', bg: 'rgba(224,90,90,0.12)',   label: 'Overdue' },
 };
+
+// Today's date in Indian time as 'YYYY-MM-DD'. Dates here are plain calendar
+// dates, so they are compared as text ('2026-12-11' < '2026-12-12').
+function istToday() {
+  const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const g = (t) => p.find((x) => x.type === t).value;
+  return `${g('year')}-${g('month')}-${g('day')}`;
+}
+// A calendar date plus a number of days, as 'YYYY-MM-DD' (no time zone involved).
+function addDaysTo(ymd, days) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
 
 // TIER_PRICES used to be hardcoded here — a price list completely
 // disconnected from Pricing.jsx (the one customers actually see), and
@@ -173,8 +191,9 @@ export default function BillingTracker() {
 
   async function generateMonthlyInvoices() {
     setGenerating(true);
-    const month = new Date().toISOString().slice(0, 7);
-    const dueDate = new Date(new Date().setDate(new Date().getDate() + 15)).toISOString().slice(0, 10);
+    const todayIst = istToday();
+    const month = todayIst.slice(0, 7);
+    const dueDate = addDaysTo(todayIst, 15);
     let created = 0;
     let skipped = 0;
 
@@ -278,7 +297,7 @@ export default function BillingTracker() {
     // is a plain date, not a full timestamp. Also now records HOW the
     // client actually paid (payment_mode existed on the table but was
     // never being set by anything).
-    const today = new Date().toISOString().slice(0, 10);
+    const today = istToday();
     // Previously unchecked — the invoice showed as paid in the UI even
     // if this write failed, meaning your own revenue records could
     // silently diverge from what's actually in the database.
@@ -329,7 +348,7 @@ export default function BillingTracker() {
   }
 
   const stats = useMemo(() => {
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = istToday().slice(0, 7);
     // Monthly equivalent of what each active client really pays (advance
     // discounts included, GST excluded — GST is not your income).
     const mrr         = clients.filter((c) => c.status === 'active').reduce((sum, c) => {
@@ -343,11 +362,12 @@ export default function BillingTracker() {
       .filter((i) => i.status === 'paid' && i.paid_date?.slice(0, 7) === currentMonth)
       .reduce((s, i) => s + Number(i.amount), 0);
     const pending     = invoices.filter((i) => i.status === 'pending').reduce((s, i) => s + Number(i.amount), 0);
-    const overdue     = invoices.filter((i) => i.status === 'overdue' || (i.status === 'pending' && new Date(i.due_date) < new Date())).length;
+    const todayIst    = istToday();
+    const overdue     = invoices.filter((i) => i.status === 'overdue' || (i.status === 'pending' && i.due_date < todayIst)).length;
     return { mrr, collected, pending, overdue };
   }, [clients, invoices, pricingMap, discountMap, settings]);
 
-  const pendingInvoices = invoices.filter((i) => ['pending', 'overdue'].includes(i.status) || (i.status === 'pending' && new Date(i.due_date) < new Date()));
+  const pendingInvoices = invoices.filter((i) => ['pending', 'overdue'].includes(i.status));
 
   return (
     <div style={S.page}>
@@ -453,7 +473,7 @@ export default function BillingTracker() {
             {(tab === 'invoices' || tab === 'all') && (
               (tab === 'invoices' ? pendingInvoices : invoices).map((inv) => {
                 const statusCfg = PAYMENT_STATUS[inv.status] || PAYMENT_STATUS.pending;
-                const isOverdue = inv.status === 'pending' && new Date(inv.due_date) < new Date();
+                const isOverdue = inv.status === 'pending' && inv.due_date < istToday();
                 const displayStatus = isOverdue ? 'overdue' : inv.status;
                 const dispCfg = PAYMENT_STATUS[displayStatus] || statusCfg;
 
