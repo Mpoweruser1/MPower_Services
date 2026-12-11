@@ -1,4 +1,8 @@
 // hospital/ManageHospitalStaff.jsx — NEW
+// 11 Dec 2026: the role list for a NEW invite now matches what the invite-staff-member function accepts for a
+// hospital (nurse, receptionist, lab technician, billing clerk); the default is nurse. Before, the default
+// ("Doctor") and "Lab Technician" were refused by the function. A doctor login is owner-level, so it is not
+// created through this form. ROLE_LABELS (used to show the current staff) is unchanged.
 // Mirrors school/ManageStaff.jsx exactly — the invite-staff-member
 // edge function already checks for 'doctor' as a valid inviter role
 // (confirmed real), meaning this was always meant to exist; the
@@ -17,6 +21,9 @@ const ROLE_LABELS = {
   billing_clerk: 'Billing Clerk',
 };
 
+// Roles that can be invited from this screen (the invite-staff-member function enforces the same list).
+const INVITABLE_ROLES = ['nurse', 'receptionist', 'lab_technician', 'billing_clerk'];
+
 const S = {
   page: { fontFamily: "'Inter', -apple-system, sans-serif", background: '#1C1C1E', minHeight: '100vh', color: '#fff', paddingBottom: 100 },
   inner: { maxWidth: 680, margin: '0 auto', padding: '24px 20px' },
@@ -30,7 +37,7 @@ export default function ManageHospitalStaff() {
   const [loading, setLoading] = useState(true);
   const [inviting, setInviting] = useState(false);
   const [message, setMessage] = useState('');
-  const [form, setForm] = useState({ email: '', fullName: '', phone: '', role: 'doctor' });
+  const [form, setForm] = useState({ email: '', fullName: '', phone: '', role: 'nurse' });
 
   useEffect(() => {
     if (tenant?.appId) load();
@@ -70,7 +77,7 @@ export default function ManageHospitalStaff() {
       return;
     }
     setMessage(`✅ Invite sent to ${form.email}`);
-    setForm({ email: '', fullName: '', phone: '', role: 'doctor' });
+    setForm({ email: '', fullName: '', phone: '', role: 'nurse' });
     load();
   }
 
@@ -108,7 +115,7 @@ export default function ManageHospitalStaff() {
             <div>
               <label htmlFor="hstaff-role" style={{ fontSize: 11, color: 'rgba(255,255,255,0.35)', marginBottom: 5, display: 'block' }}>Role</label>
               <select id="hstaff-role" name="hstaff-role" value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value }))} style={{ ...S.input, cursor: 'pointer' }}>
-                {Object.entries(ROLE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {INVITABLE_ROLES.map((value) => <option key={value} value={value}>{ROLE_LABELS[value]}</option>)}
               </select>
             </div>
           </div>

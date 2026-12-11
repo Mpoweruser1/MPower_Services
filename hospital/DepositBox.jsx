@@ -1,4 +1,6 @@
 // hospital/DepositBox.jsx — NEW
+// 11 Dec 2026: the "+ Take deposit" button now shows only to the roles the database lets take a deposit
+// (principal, doctor, billing clerk, receptionist). If the role cannot be read it still shows and the database decides.
 // The deposit (advance) of one admission: what was paid, refunded, used on bills and what is in hand;
 // take a deposit while the patient is admitted; give a refund (principal / doctor only); history.
 // Used on the IPD screen and on the billing screen. Needs fix_hospital_deposits.sql — without it the
@@ -11,6 +13,7 @@ import { useTenant } from '../context/TenantContext';
 
 const MODES = ['Cash', 'UPI', 'Card'];
 const MAX_AMOUNT = 10000000;
+const DEPOSIT_ROLES = ['principal', 'doctor', 'billing_clerk', 'receptionist'];
 
 export function money(n) { return `₹${Number(n || 0).toLocaleString('en-IN')}`; }
 function cleanMoney(v) {
@@ -169,6 +172,7 @@ export default function DepositBox({ admissionId, admissionOpen, required, canRe
   const net = summary.paid - summary.refunded;
   const short = admissionOpen && required > 0 && net < required;
   const idp = `dep-${admissionId}`;
+  const canTake = !tenant?.role || DEPOSIT_ROLES.includes(tenant.role);
 
   return (
     <div style={S.box} aria-label="Deposit">
@@ -195,7 +199,7 @@ export default function DepositBox({ admissionId, admissionOpen, required, canRe
 
       {!form && (
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {admissionOpen && <button type="button" onClick={() => openForm('add')} style={{ ...S.btn, color: '#6AAA90', borderColor: 'rgba(106,170,144,0.4)' }}>+ Take deposit</button>}
+          {admissionOpen && canTake && <button type="button" onClick={() => openForm('add')} style={{ ...S.btn, color: '#6AAA90', borderColor: 'rgba(106,170,144,0.4)' }}>+ Take deposit</button>}
           {canRefund && summary.in_hand > 0 && <button type="button" onClick={() => openForm('refund')} style={{ ...S.btn, color: '#E8A020', borderColor: 'rgba(232,160,32,0.4)' }}>Refund…</button>}
           {entries.length > 0 && <button type="button" onClick={() => setHistoryOpen((v) => !v)} style={S.btn}>{historyOpen ? 'Hide history' : 'History'}</button>}
         </div>
